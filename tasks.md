@@ -19,6 +19,7 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 - [x] Decide that OpenAI interprets restrictions against catalog facts and selects dishes; no separate fixed restriction-alias table is required. Preserve uncertainty when the relationship is unclear.
 - [ ] Agree on the group-search request/response using opaque per-search person IDs plus restrictions (nicknames stay in frontend state), and frontend loading/error states.
 - [ ] Choose the exact OpenAI model for search-time recommendations and catalog preparation; define secret handling, cost/latency limits, and failure behavior.
+- [ ] Decide whether the search function or AI provider retains group restriction data, document the handling, and keep the privacy note accurate; do not promise that search data is not retained until confirmed.
 
 ### 2. Define the AI-assisted catalog workflow
 
@@ -71,7 +72,7 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 - [x] Start the flow at the first person's nickname-and-needs screen after Welcome; use a checkmark to return to the group screen and a search icon there to open restaurant results.
 - [ ] Agree with Mary on the AI search request/response data for opaque person IDs, restrictions and severity, per-person suggestions, modifications, full-meal/side labels, evidence citations, warnings, chain cities, and prices; map response IDs to nicknames held locally.
 - [x] Define catalog loading, invalid-data, incomplete-information, and search-error states; menu extraction is maintainer-side and does not create user-facing processing progress in v1.
-- [ ] Confirm temporary-search behavior, including what group data remains in browser state and when it is cleared.
+- [x] Confirm temporary group behavior: keep names and needs in the current browser tab, restore the current screen and drafts after reload, clear the local copy when the tab closes, and send restrictions to search without names; backend retention remains undecided.
 
 #### 2. Build the app shell
 
@@ -87,7 +88,7 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 - [x] Add selected needs one at a time at the default severity, returning to the person's details after each selection.
 - [x] Allow a person to be saved with no dietary needs after entering a nickname.
 - [x] Default each new need, including custom needs, to Avoid (“I won't eat this”); show Preference, Avoid, No contact, or Room-level beside the triangle and explain each level in the picker.
-- [x] On the group screen, summarize each person's dietary needs with green/yellow/orange/red triangles, visible short labels, and accessible text; let the organizer add another friend through the same flow and tap a person's name to review or edit their details.
+- [x] On the group screen, summarize each person's dietary needs with green/yellow/orange/red triangles and visible short labels; make the full person card open editing, with a separate remove control, and let the organizer add another friend through the same flow.
 - [x] On a person's details screen, let the organizer remove an individual need using an **X** next to it, with a confirmation prompt that names the need (for example, “Remove peanuts?”).
 - [x] Confirm person removal with a prompt that includes the person's nickname before deleting them from the group.
 - [x] Let the organizer review and edit the full group before searching.
@@ -121,9 +122,24 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 - [ ] Check keyboard navigation, screen-reader labels, focus handling, readable warning hierarchy, and layouts at mobile and desktop widths.
 - [ ] Walk through the complete group-entry-to-results flow with representative group needs and menu results; record and fix issues before release.
 
+#### V2 changes agreed with Eliza
+
+- [x] Change onboarding to show **Welcome** only when the current tab has no group data; **Get started** opens the single **My group** screen.
+- [x] Add **Add group member** and disable **Search Restaurants** while My group is empty. After saving a person, return to My group.
+- [x] Update person details: label the required field **Name** without an asterisk, use **Save [name]'s information**, and label the needs action **Add dietary needs**.
+- [x] Replace one-at-a-time need selection with a multi-select screen: larger square controls, **Done** at the top, existing needs checked with their current severity, and unchecking a need removes it when saved. Keep the **X** removal action on person details.
+- [x] Show all four severity labels on each selectable need; highlight its current level and let a severity tap select the need. Default new needs to **Avoid**.
+- [x] Make **Custom** an expandable entry section with a text field and inline severity options; default to **Avoid** if no level is chosen. Its checkmark adds the custom need to the main needs list and collapses the entry section. Scroll to and focus the field when the section opens.
+- [x] When Back is tapped with pending need changes, offer **Save and return**, **Discard changes**, and **Keep editing**.
+- [x] Preserve the current screen, group data, and in-progress person drafts across reloads; clear local session data when the tab closes. Make the logo return to My group and confirm before leaving a person editor with unsaved changes.
+- [x] Add the agreed privacy note to all screens except dietary-needs selection. Disclose that names stay in the browser, restrictions are sent to search, other app users cannot see the group's information, and the local copy clears when the tab closes. Do not claim that the backend does not retain search restrictions.
+- [x] Increase smaller secondary text to at least 14px on mobile and change the restriction label **finfish** to **fish**.
+- [x] Add a few menu-item previews to restaurant result cards, label who each is for, favor different group members when possible, and let users open the restaurant for more options.
+- [x] Add a modest **Filter** button that expands one combined category list using the maintained cuisine/style labels. Support multiple selections with **Apply**; require restaurants to match all selected categories and offer **Clear filters** when none match.
+
 #### Later frontend features
 
-- [ ] Add cuisine and price filters after the core matching flow is working.
+- [ ] Add price filters after the core matching flow is working.
 - [ ] Add a user preference for full meals only or allowing sides as fallbacks; decide whether it applies per person or to the whole group. Default behavior prioritizes full meals and labels side fallbacks clearly.
 - [ ] Consider a map view alongside the ranked list.
 - [ ] Consider saving dietary profiles for reuse; persistent profiles are not part of the first version.
@@ -163,6 +179,10 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 
 | Date and time | Change |
 | --- | --- |
+| 2026-11-30 | Made the full My group person card open editing, changed the chevron to a pencil icon, and kept removal as a separate action. |
+| 2026-11-30 | Moved selected custom needs into the main needs list and made the custom entry section collapse after adding one. |
+| 2026-11-30 | Implemented the agreed v2 frontend updates, including wrapped severity labels on phone layouts, session restoration, group and needs editing, privacy copy, result previews, and category filters. |
+| 2026-11-30 11:54 America/Denver | Added frontend tasks for the agreed v2 onboarding, session behavior, multi-select needs, privacy note, result previews, and category filters. |
 | 2026-11-18 20:45 America/Denver | Updated restaurant results to show one or multiple catalog cities and marked the city display task complete. |
 | 2026-11-18 20:38 America/Denver | Recorded chain-level city records, menu-named customizable items, no allergen-absence claims, and OpenAI restriction interpretation. |
 | 2026-11-18 20:22 America/Denver | Removed source confidence from frontend data, validation, and display; updated backend task wording to rely on source evidence and review details. |

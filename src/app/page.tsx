@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Image from "next/image";
 import { sampleMenuItems, sampleRestaurant } from "@/lib/demo-data";
 import { createSearchRequest, searchRestaurants } from "@/lib/search-client";
@@ -10,6 +10,7 @@ import {
   severityInfo,
   type MealSuggestion,
   type IngredientDisclosure,
+  type Need,
   type Citation,
   type Person,
   type RestrictionType,
@@ -22,7 +23,71 @@ type Screen = "welcome" | "person" | "needs" | "severity" | "group" | "results" 
 type Removal = { kind: "need"; id: string } | { kind: "person"; id: string };
 type ResultMode = "best" | "partial" | "none";
 type SampleMenuItem = (typeof sampleMenuItems)[number];
+type ExitPrompt = null | "person" | "group";
+type PersistedAppState = {
+  screen: Screen;
+  people: Person[];
+  draft: Person | null;
+  editingPersonId: string | null;
+  activeNeedId: string | null;
+  selectedNeeds: Need[];
+  customText: string;
+  customSeverity: Severity;
+  customOpen: boolean;
+  selectedRestaurant: RestaurantResult | null;
+  selectedMeal: MealSuggestion | SampleMenuItem | null;
+  resultMode: ResultMode;
+  liveResponse: SearchResponse | null;
+  personByRequestId: Record<string, Person>;
+  searchError: boolean;
+  appliedCategories: string[];
+  pendingCategories: string[];
+  filterExpanded: boolean;
+  searching: boolean;
+};
+const SESSION_KEY = "food-with-friends-session-v2";
 const logoSrc = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/food-with-friends-logo.png`;
+
+function copyPerson(person: Person): Person {
+  return { ...person, needs: person.needs.map((need) => ({ ...need })) };
+}
+
+function needsMatch(left: Need[], right: Need[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((need) => right.some((other) =>
+    need.id === other.id && need.type === other.type && need.label === other.label && need.severity === other.severity,
+  ));
+}
+
+function personMatches(left: Person, right: Person): boolean {
+  return left.id === right.id && left.name === right.name && needsMatch(left.needs, right.needs);
+}
+
+function categoryMatches(restaurant: RestaurantResult, selected: string[]): boolean {
+  return selected.every((category) => restaurant.cuisineTypes.includes(category));
+}
+
+function restaurantPreview(restaurant: RestaurantResult, names: Record<string, Person>, onlyPeople?: string[]) {
+  const allowed = onlyPeople ? new Set(onlyPeople) : null;
+  const entries = restaurant.people.filter((entry) => !allowed || allowed.has(entry.personId));
+  const previews: Array<{ meal: MealSuggestion; personName: string }> = [];
+  const seen = new Set<string>();
+
+  for (const entry of entries) {
+    if (!entry.meals.length) continue;
+    previews.push({ meal: entry.meals[0], personName: names[entry.personId]?.name ?? "Group member" });
+    seen.add(entry.personId);
+    if (previews.length === 2) return previews;
+  }
+  for (const entry of entries) {
+    if (seen.has(entry.personId)) {
+      const nextMeal = entry.meals[1];
+      if (nextMeal) previews.push({ meal: nextMeal, personName: names[entry.personId]?.name ?? "Group member" });
+    }
+    if (previews.length === 2) break;
+  }
+  return previews;
+}
 
 function ingredientDisclosureText(disclosure: IngredientDisclosure): string {
   switch (disclosure) {
@@ -62,6 +127,30 @@ function Dialog({ title, children }: { title: string; children: ReactNode }) {
       <section className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title">
         <h2 id="dialog-title">{title}</h2>{children}
       </section>
+    </div>
+  );
+}
+
+function SeverityChoices({
+  value,
+  onChange,
+  label,
+}: {
+  value?: Severity;
+  onChange: (value: Severity) => void;
+  label: string;
+}) {
+  return (
+    <div className="severity-choices" role="group" aria-label={`Restriction level for ${label}`}>
+      {SEVERITIES.map((item) => <button
+        className={`severity-choice marker-${item.value}`}
+        type="button"
+        key={item.value}
+        aria-pressed={value === item.value}
+        aria-label={`${item.shortLabel}: ${item.title}. ${item.description}`}
+        title={`${item.shortLabel}: ${item.title}`}
+        onClick={() => onChange(item.value)}
+      >{item.shortLabel}</button>)}
     </div>
   );
 }
@@ -134,16 +223,21 @@ function SourceLinks({
 
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("welcome");
+  const [hydrated, setHydrated] = useState(false);
   const [people, setPeople] = useState<Person[]>([]);
   const [draft, setDraft] = useState<Person | null>(null);
   const [editingPersonId, setEditingPersonId] = useState<string | null>(null);
   const [activeNeedId, setActiveNeedId] = useState<string | null>(null);
+  const [selectedNeeds, setSelectedNeeds] = useState<Need[]>([]);
   const [nameError, setNameError] = useState("");
   const [customText, setCustomText] = useState("");
+  const [customSeverity, setCustomSeverity] = useState<Severity>(2);
   const [customError, setCustomError] = useState("");
   const [customOpen, setCustomOpen] = useState(false);
+  const [focusCustomOnOpen, setFocusCustomOnOpen] = useState(false);
   const [removePrompt, setRemovePrompt] = useState<Removal | null>(null);
-  const [exitPrompt, setExitPrompt] = useState(false);
+  const [exitPrompt, setExitPrompt] = useState<ExitPrompt>(null);
+  const [needsExitPrompt, setNeedsExitPrompt] = useState(false);
   const [selectedRestaurant, setSelectedRestaurant] = useState<RestaurantResult | null>(null);
   const [selectedRestaurantIsSample, setSelectedRestaurantIsSample] = useState(false);
   const [selectedMeal, setSelectedMeal] = useState<MealSuggestion | SampleMenuItem | null>(null);
@@ -152,61 +246,271 @@ export default function Home() {
   const [personByRequestId, setPersonByRequestId] = useState<Record<string, Person>>({});
   const [searchError, setSearchError] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [appliedCategories, setAppliedCategories] = useState<string[]>([]);
+  const [pendingCategories, setPendingCategories] = useState<string[]>([]);
+  const [filterExpanded, setFilterExpanded] = useState(false);
+  const customInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_KEY);
+      if (raw) {
+        const state = JSON.parse(raw) as Partial<PersistedAppState>;
+        if (state && typeof state === "object" && Array.isArray(state.people)) {
+          const validScreens: Screen[] = ["welcome", "person", "needs", "severity", "group", "results", "restaurant", "meal"];
+          if (state.screen && validScreens.includes(state.screen)) setScreen(state.screen);
+          setPeople(state.people);
+          setDraft(state.draft ?? null);
+          setEditingPersonId(state.editingPersonId ?? null);
+          setActiveNeedId(state.activeNeedId ?? null);
+          setSelectedNeeds(state.selectedNeeds ?? state.draft?.needs ?? []);
+          setCustomText(state.customText ?? "");
+          setCustomSeverity(state.customSeverity ?? 2);
+          setCustomOpen(state.customOpen ?? false);
+          setSelectedRestaurant(state.selectedRestaurant ?? null);
+          setSelectedMeal(state.selectedMeal ?? null);
+          setResultMode(state.resultMode ?? "best");
+          setLiveResponse(state.liveResponse ?? null);
+          setPersonByRequestId(state.personByRequestId ?? {});
+          setSearchError(state.searchError ?? Boolean(state.searching));
+          setSearching(false);
+          setAppliedCategories(state.appliedCategories ?? []);
+          setPendingCategories(state.pendingCategories ?? state.appliedCategories ?? []);
+          setFilterExpanded(state.filterExpanded ?? false);
+        }
+      }
+    } catch {
+      try {
+        window.sessionStorage.removeItem(SESSION_KEY);
+      } catch {
+        // Keep the app usable if browser storage is unavailable.
+      }
+    } finally {
+      setHydrated(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const state: PersistedAppState = {
+      screen,
+      people,
+      draft,
+      editingPersonId,
+      activeNeedId,
+      selectedNeeds,
+      customText,
+      customSeverity,
+      customOpen,
+      selectedRestaurant,
+      selectedMeal,
+      resultMode,
+      liveResponse,
+      personByRequestId,
+      searchError,
+      appliedCategories,
+      pendingCategories,
+      filterExpanded,
+      searching,
+    };
+    try {
+      window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(state));
+    } catch {
+      // Keep the app usable if browser storage is unavailable or full.
+    }
+  }, [hydrated, screen, people, draft, editingPersonId, activeNeedId, selectedNeeds, customText, customSeverity,
+    customOpen, selectedRestaurant, selectedMeal, resultMode, liveResponse, personByRequestId, searchError,
+    appliedCategories, pendingCategories, filterExpanded, searching]);
+
+  useEffect(() => {
+    if (!hydrated || screen !== "needs" || !customOpen || !focusCustomOnOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      customInputRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      customInputRef.current?.focus({ preventScroll: true });
+      setFocusCustomOnOpen(false);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [hydrated, screen, customOpen, focusCustomOnOpen]);
 
   const activeNeed = useMemo(
     () => draft?.needs.find((need) => need.id === activeNeedId) ?? null,
     [draft, activeNeedId],
   );
 
+  if (!hydrated) return null;
+
   const beginPerson = () => {
     setDraft({ id: newId(), name: "", needs: [] });
     setEditingPersonId(null);
+    setSelectedNeeds([]);
     setNameError("");
+    setCustomText("");
+    setCustomSeverity(2);
     setScreen("person");
   };
 
   const openPerson = (person: Person) => {
-    setDraft({ ...person, needs: person.needs.map((need) => ({ ...need })) });
+    setDraft(copyPerson(person));
     setEditingPersonId(person.id);
+    setSelectedNeeds(copyPerson(person).needs);
     setNameError("");
     setScreen("person");
   };
 
-  const addNeed = (type: RestrictionType, label: string) => {
+  const openNeeds = () => {
     if (!draft) return;
-    if (draft.needs.some((need) => need.label.toLocaleLowerCase() === label.toLocaleLowerCase())) {
-      setCustomError("This need is already on the list.");
-      setCustomOpen(true);
+    setSelectedNeeds(copyPerson(draft).needs);
+    setCustomOpen(false);
+    setFocusCustomOnOpen(false);
+    setCustomText("");
+    setCustomSeverity(2);
+    setCustomError("");
+    setNeedsExitPrompt(false);
+    setScreen("needs");
+  };
+
+  const toggleNeed = (type: RestrictionType, label: string) => {
+    const existing = selectedNeeds.find((need) => need.type === type && need.label.toLocaleLowerCase() === label.toLocaleLowerCase());
+    setSelectedNeeds((current) => existing
+      ? current.filter((need) => need.id !== existing.id)
+      : [...current, { id: newId(), type, label, severity: 2 }]);
+    setCustomError("");
+  };
+
+  const chooseNeedSeverity = (type: RestrictionType, label: string, severity: Severity) => {
+    setSelectedNeeds((current) => {
+      const existing = current.find((need) => need.type === type && need.label.toLocaleLowerCase() === label.toLocaleLowerCase());
+      return existing
+        ? current.map((need) => need.id === existing.id ? { ...need, severity } : need)
+        : [...current, { id: newId(), type, label, severity }];
+    });
+  };
+
+  const addCustomNeed = (event: FormEvent) => {
+    event.preventDefault();
+    const label = customText.trim();
+    if (!label) {
+      setCustomError("Enter a name for this need.");
       return;
     }
-    setDraft({ ...draft, needs: [...draft.needs, { id: newId(), type, label, severity: 2 }] });
+    if (selectedNeeds.some((need) => need.label.toLocaleLowerCase() === label.toLocaleLowerCase())) {
+      setCustomError("This need is already selected.");
+      return;
+    }
+    setSelectedNeeds((current) => [...current, { id: newId(), type: "custom", label, severity: customSeverity }]);
+    setCustomText("");
+    setCustomSeverity(2);
+    setCustomError("");
     setCustomOpen(false);
+    setFocusCustomOnOpen(false);
+  };
+
+  const needsForCommit = (includeCustomText: boolean): Need[] | null => {
+    const label = includeCustomText && customOpen ? customText.trim() : "";
+    if (!label) return selectedNeeds;
+    if (selectedNeeds.some((need) => need.label.toLocaleLowerCase() === label.toLocaleLowerCase())) {
+      setCustomError("This need is already selected.");
+      return null;
+    }
+    return [...selectedNeeds, { id: newId(), type: "custom", label, severity: customSeverity }];
+  };
+
+  const saveSelectedNeeds = (includeCustomText = true) => {
+    if (!draft) return;
+    const needs = needsForCommit(includeCustomText);
+    if (!needs) return;
+    setDraft({ ...draft, needs: copyPerson({ ...draft, needs }).needs });
+    setSelectedNeeds(copyPerson({ ...draft, needs }).needs);
     setCustomText("");
     setCustomError("");
+    setNeedsExitPrompt(false);
     setScreen("person");
   };
 
-  const savePerson = () => {
-    if (!draft) return;
-    const name = draft.name.trim();
+  const discardSelectedNeeds = () => {
+    if (draft) setSelectedNeeds(copyPerson(draft).needs);
+    setCustomText("");
+    setCustomError("");
+    setNeedsExitPrompt(false);
+    setScreen("person");
+  };
+
+  const savePerson = (personToSave: Person | null = draft): boolean => {
+    if (!personToSave) return false;
+    setDraft(personToSave);
+    const name = personToSave.name.trim();
     if (!name) {
-      setNameError("Please enter a name or nickname.");
-      return;
+      setNameError("Please enter a name.");
+      setScreen("person");
+      return false;
     }
     const isDuplicate = people.some((person) =>
       person.id !== editingPersonId && person.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase(),
     );
     if (isDuplicate) {
       setNameError("That name is already used in this group.");
-      return;
+      setScreen("person");
+      return false;
     }
-    const saved = { ...draft, name };
+    const saved = { ...personToSave, name };
     setPeople((current) => editingPersonId
       ? current.map((person) => person.id === editingPersonId ? saved : person)
       : [...current, saved]);
     setDraft(null);
     setEditingPersonId(null);
+    setSelectedNeeds([]);
+    setNameError("");
     setScreen("group");
+    return true;
+  };
+
+  const personHasUnsavedChanges = () => {
+    if (!draft) return false;
+    const original = editingPersonId ? people.find((person) => person.id === editingPersonId) : null;
+    const draftIsChanged = original
+      ? !personMatches(draft, original)
+      : draft.name.length > 0 || draft.needs.length > 0;
+    const needsAreChanged = screen === "needs" && !needsMatch(selectedNeeds, draft.needs);
+    const customTextIsPending = screen === "needs" && customOpen && customText.trim().length > 0;
+    return draftIsChanged || needsAreChanged || customTextIsPending;
+  };
+
+  const discardPersonDraft = () => {
+    setDraft(null);
+    setEditingPersonId(null);
+    setSelectedNeeds([]);
+    setCustomText("");
+    setCustomError("");
+    setExitPrompt(null);
+    setScreen("group");
+  };
+
+  const returnToGroup = () => {
+    if (personHasUnsavedChanges()) {
+      setExitPrompt("group");
+      return;
+    }
+    discardPersonDraft();
+  };
+
+  const handleLogoClick = () => {
+    returnToGroup();
+  };
+
+  const handleNeedsBack = () => {
+    if (draft && (!needsMatch(selectedNeeds, draft.needs) || (customOpen && customText.trim().length > 0))) setNeedsExitPrompt(true);
+    else setScreen("person");
+  };
+
+  const confirmPersonSaveAndExit = () => {
+    const needs = screen === "needs" ? needsForCommit(true) : null;
+    if (screen === "needs" && !needs) {
+      setExitPrompt(null);
+      return;
+    }
+    const personToSave = screen === "needs" && draft && needs ? { ...draft, needs } : draft;
+    setExitPrompt(null);
+    savePerson(personToSave);
   };
 
   const confirmRemoval = () => {
@@ -227,6 +531,9 @@ export default function Home() {
     setPersonByRequestId({});
     setSearchError(false);
     setResultMode("best");
+    setAppliedCategories([]);
+    setPendingCategories([]);
+    setFilterExpanded(false);
     setScreen("results");
     const endpoint = process.env.NEXT_PUBLIC_SEARCH_FUNCTION_URL;
     if (!endpoint) return;
@@ -270,9 +577,76 @@ export default function Home() {
     ? [people.slice(0, 2), people.slice(1, 3)]
     : people.map((person) => [person]);
 
+  const demoPartialGroups = (people.length >= 3 ? partialGroups : partialGroups.slice(0, 2)).map((group, groupIndex) => ({
+    people: group,
+    restaurants: [sampleRestaurant, { ...sampleRestaurant, id: `${sampleRestaurant.id}-again-${groupIndex}` }],
+  }));
+  const unfilteredResultRestaurants = liveResponse
+    ? liveResponse.outcome === "full"
+      ? liveResponse.matches
+      : liveResponse.outcome === "partial"
+        ? liveResponse.partialGroups.flatMap((group) => group.restaurants)
+        : []
+    : resultMode === "none"
+      ? []
+      : resultMode === "partial"
+        ? demoPartialGroups.flatMap((group) => group.restaurants)
+        : [sampleRestaurant];
+  const availableCategories = [...new Set(unfilteredResultRestaurants.flatMap((restaurant) => restaurant.cuisineTypes))]
+    .sort((a, b) => a.localeCompare(b));
+  const filteredLiveMatches = (liveResponse?.outcome === "full" ? liveResponse.matches : [])
+    .filter((restaurant) => categoryMatches(restaurant, appliedCategories));
+  const filteredLivePartialGroups = (liveResponse?.outcome === "partial" ? liveResponse.partialGroups : [])
+    .map((group) => ({ ...group, restaurants: group.restaurants.filter((restaurant) => categoryMatches(restaurant, appliedCategories)) }))
+    .filter((group) => group.restaurants.length > 0)
+    .sort((a, b) => b.personIds.length - a.personIds.length);
+  const filteredDemoPartialGroups = demoPartialGroups
+    .map((group) => ({ ...group, restaurants: group.restaurants.filter((restaurant) => categoryMatches(restaurant, appliedCategories)) }))
+    .filter((group) => group.restaurants.length > 0);
+  const filterResultsEmpty = appliedCategories.length > 0 && (
+    liveResponse?.outcome === "full"
+      ? filteredLiveMatches.length === 0
+      : liveResponse?.outcome === "partial"
+        ? filteredLivePartialGroups.length === 0
+        : !liveResponse && resultMode !== "none"
+          ? resultMode === "partial" ? filteredDemoPartialGroups.length === 0 : !categoryMatches(sampleRestaurant, appliedCategories)
+          : false
+  );
+
+  const togglePendingCategory = (category: string) => {
+    setPendingCategories((current) => current.includes(category)
+      ? current.filter((item) => item !== category)
+      : [...current, category]);
+  };
+
+  const applyCategories = () => {
+    setAppliedCategories([...pendingCategories]);
+    setFilterExpanded(false);
+  };
+
+  const clearCategories = () => {
+    setAppliedCategories([]);
+    setPendingCategories([]);
+    setFilterExpanded(false);
+  };
+
+  const filterControls = availableCategories.length > 0 ? <CategoryFilter
+    categories={availableCategories}
+    expanded={filterExpanded}
+    selected={pendingCategories}
+    appliedCount={appliedCategories.length}
+    onToggleExpanded={() => {
+      setPendingCategories([...appliedCategories]);
+      setFilterExpanded((current) => !current);
+    }}
+    onToggleCategory={togglePendingCategory}
+    onApply={applyCategories}
+    onClear={clearCategories}
+  /> : null;
+
   const header = (
     <header className="topbar">
-      <button className="brand" type="button" onClick={() => setScreen("welcome")} aria-label="Food with Friends home">
+      <button className="brand" type="button" onClick={handleLogoClick} aria-label="Food with Friends home">
         <Image className="brand-logo" src={logoSrc} alt="" width={40} height={40} />
         <span>Food with Friends</span>
       </button>
@@ -284,14 +658,18 @@ export default function Home() {
 
   let content: ReactNode;
   if (screen === "welcome") {
-    content = <section className="welcome"><div className="welcome-art" aria-hidden="true"><Image src={logoSrc} alt="" width={124} height={120} priority /></div><h1>Welcome</h1><button className="button button-primary button-full" onClick={beginPerson}>Get started</button></section>;
+    content = <section className="welcome"><div className="welcome-art" aria-hidden="true"><Image src={logoSrc} alt="" width={124} height={120} priority /></div>
+      <h1>Welcome</h1>
+      <p className="lead">Welcome to Food with Friends! Enter names and dietary needs for everyone in your group, and we'll find meals at Utah Valley restaurants for each of you.</p>
+      <button className="button button-primary button-full" onClick={() => setScreen("group")}>Get started</button>
+    </section>;
   } else if (screen === "person" && draft) {
     content = <>
-      {(editingPersonId !== null || people.length > 0) && <button className="back-link" onClick={() => setExitPrompt(true)}><span aria-hidden="true">←</span> Back</button>}
-      <label className="field-label" htmlFor="nickname">Nickname <span aria-hidden="true">*</span></label>
-      <input id="nickname" type="text" maxLength={32} autoComplete="off" value={draft.name}
+      <button className="back-link" onClick={returnToGroup}><span aria-hidden="true">←</span> Back to My group</button>
+      <label className="field-label" htmlFor="person-name">Name</label>
+      <input id="person-name" type="text" maxLength={32} autoComplete="off" required aria-required="true" value={draft.name}
         onChange={(event) => { setDraft({ ...draft, name: event.target.value }); setNameError(""); }}
-        aria-describedby="name-error" />
+        aria-invalid={Boolean(nameError)} aria-describedby="name-error" />
       <p className="error" id="name-error" role="alert">{nameError}</p>
       <div className="section-row"><h2>Dietary needs</h2></div>
       {draft.needs.length > 0 && <div className="need-list">
@@ -307,39 +685,59 @@ export default function Home() {
           </div>;
         })}
       </div>}
-      <button className="add-row" onClick={() => { setScreen("needs"); setCustomOpen(false); setCustomError(""); }} aria-label="Add a dietary need"><span className="add-circle" aria-hidden="true">+</span></button>
-      <footer className="actions"><button className="button button-primary button-full" onClick={savePerson} aria-label="Save person and return to group">✓</button></footer>
+      <button className="add-row" onClick={openNeeds}><span className="add-circle" aria-hidden="true">+</span><span>Add dietary needs</span></button>
+      <footer className="actions"><button className="button button-primary button-full" onClick={() => savePerson()} disabled={!draft.name.trim()} aria-label={`Save ${draft.name.trim() || "person"}'s information`}>
+        Save {draft.name.trim() ? `${draft.name.trim()}'s` : "person's"} information
+      </button></footer>
     </>;
   } else if (screen === "needs" && draft) {
     content = <>
-      <button className="back-link" onClick={() => setScreen("person")}><span aria-hidden="true">←</span> Back</button>
-      <h1>Add a dietary need</h1>
-      <div className="option-list">
-        {RESTRICTIONS.map((restriction) => {
-          const exists = draft.needs.some((need) => need.type === restriction.type && need.label === restriction.label);
-          return <button className="option" key={restriction.type} disabled={exists}
-            onClick={() => addNeed(restriction.type, restriction.label)}>
-            <span>{restriction.label}</span><span aria-hidden="true">{exists ? "✓" : "+"}</span>
-          </button>;
-        })}
+      <div className="needs-topbar">
+        <button className="back-link" onClick={handleNeedsBack}><span aria-hidden="true">←</span> Back</button>
+        <button className="button button-primary needs-done" onClick={() => saveSelectedNeeds()}>Done</button>
       </div>
-      <button className="option" onClick={() => { setCustomOpen((open) => !open); setCustomError(""); setCustomText(""); }}>
-        <span>Custom</span><span aria-hidden="true">{customOpen ? "−" : "+"}</span>
-      </button>
-      {customOpen && <form className="custom-box" onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        const label = customText.trim();
-        if (!label) { setCustomError("Enter a name for this need."); return; }
-        if (draft.needs.some((need) => need.label.toLocaleLowerCase() === label.toLocaleLowerCase())) {
-          setCustomError("This need is already on the list."); return;
-        }
-        addNeed("custom", label);
-      }}>
-        <label className="field-label" htmlFor="custom-need">Custom need</label>
-        <input id="custom-need" type="text" maxLength={60} value={customText} onChange={(event) => setCustomText(event.target.value)} aria-describedby="custom-error" />
-        <p className="error" id="custom-error" role="alert">{customError}</p>
-        <button className="button button-primary button-full" type="submit" aria-label="Add custom need">✓</button>
-      </form>}
+      <h1>Dietary needs</h1>
+      <p className="small">Select needs and choose a level for each one.</p>
+      <div className="restriction-list">
+        {RESTRICTIONS.map((restriction) => {
+          const selected = selectedNeeds.find((need) => need.type === restriction.type && need.label === restriction.label);
+          return <article className={`restriction-row${selected ? " is-selected" : ""}`} key={restriction.type}>
+            <button className="restriction-toggle" type="button" aria-pressed={Boolean(selected)} onClick={() => toggleNeed(restriction.type, restriction.label)}>
+              <span className="selection-square" aria-hidden="true">{selected ? "✓" : ""}</span>
+              <span>{restriction.label}</span>
+            </button>
+            <SeverityChoices
+              value={selected?.severity}
+              label={restriction.label}
+              onChange={(severity) => chooseNeedSeverity(restriction.type, restriction.label, severity)}
+            />
+          </article>;
+        })}
+        {selectedNeeds.filter((need) => need.type === "custom").map((need) => <article className="restriction-row is-selected" key={need.id}>
+          <button className="restriction-toggle" type="button" aria-pressed="true" onClick={() => toggleNeed("custom", need.label)}>
+            <span className="selection-square" aria-hidden="true">✓</span><span>{need.label}</span>
+          </button>
+          <SeverityChoices value={need.severity} label={need.label} onChange={(severity) => chooseNeedSeverity("custom", need.label, severity)} />
+        </article>)}
+      </div>
+      <section className={`custom-selector${customOpen ? " is-open" : ""}`}>
+        <button className="custom-selector-toggle" type="button" aria-expanded={customOpen} onClick={() => {
+          const opening = !customOpen;
+          setCustomOpen(opening);
+          setFocusCustomOnOpen(opening);
+          setCustomError("");
+        }}>
+          <span>Custom</span><span aria-hidden="true">{customOpen ? "−" : "+"}</span>
+        </button>
+        {customOpen && <form className="custom-box" onSubmit={addCustomNeed}>
+          <label className="field-label" htmlFor="custom-need">Custom need</label>
+          <input ref={customInputRef} id="custom-need" type="text" maxLength={60} value={customText}
+            onChange={(event) => { setCustomText(event.target.value); setCustomError(""); }} aria-describedby="custom-error" />
+          <SeverityChoices value={customSeverity} label="custom need" onChange={setCustomSeverity} />
+          <p className="error" id="custom-error" role="alert">{customError}</p>
+          <button className="button button-primary button-full custom-add" type="submit" aria-label="Add custom need to selections">✓</button>
+        </form>}
+      </section>
     </>;
   } else if (screen === "severity" && draft && activeNeed) {
     content = <>
@@ -355,17 +753,20 @@ export default function Home() {
   } else if (screen === "group") {
     content = <>
       <div className="section-row"><h1>My group</h1></div>
+      {!people.length && <p className="lead">Add group members to find restaurant options for everyone.</p>}
       <div className="people-grid">{people.map((person) => <article className="person-card" key={person.id}>
-        <div className="person-top">
-          <button className="person-heading" onClick={() => openPerson(person)}><span className="person-name">{person.name}</span><span className="chevron" aria-hidden="true">›</span></button>
-          <button className="icon-button" onClick={() => setRemovePrompt({ kind: "person", id: person.id })} aria-label={`Remove ${person.name}`}>×</button>
-        </div>
-        {person.needs.length ? <div className="summary-needs">{person.needs.map((need) => <span className="summary-chip" key={need.id}>
-          <SeverityMarker value={need.severity} /><span className="severity-short-label">{severityInfo(need.severity).shortLabel}</span><span aria-hidden="true">·</span>{need.label}
-        </span>)}</div> : <div className="summary-empty">No dietary needs</div>}
+        <button className="person-card-open" type="button" onClick={() => openPerson(person)} aria-label={`Edit ${person.name}'s information`}>
+          <span className="person-card-heading"><span className="person-name">{person.name}</span>
+            <svg className="person-edit-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="m3.5 13.7-.7 3.5 3.5-.7L16.7 6.1l-2.8-2.8L3.5 13.7Z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /><path d="m12.8 4.4 2.8 2.8" fill="none" stroke="currentColor" strokeWidth="1.7" /></svg>
+          </span>
+          {person.needs.length ? <span className="summary-needs">{person.needs.map((need) => <span className="summary-chip" key={need.id}>
+            <SeverityMarker value={need.severity} /><span className="severity-short-label">{severityInfo(need.severity).shortLabel}</span><span aria-hidden="true">·</span>{need.label}
+          </span>)}</span> : <span className="summary-empty">No dietary needs</span>}
+        </button>
+        <button className="icon-button person-remove" onClick={() => setRemovePrompt({ kind: "person", id: person.id })} aria-label={`Remove ${person.name}`}>×</button>
       </article>)}</div>
-      <button className="add-row" onClick={beginPerson} aria-label="Add a friend"><span className="add-circle" aria-hidden="true">+</span></button>
-      <footer className="group-foot"><button className="button button-primary button-search" onClick={search} disabled={!people.length} aria-label="Search restaurants" title="Search restaurants">⌕</button></footer>
+      <button className="add-row" onClick={beginPerson}><span className="add-circle" aria-hidden="true">+</span><span>Add group member</span></button>
+      <footer className="group-foot"><button className="button button-primary button-search" onClick={search} disabled={!people.length}>Search Restaurants</button></footer>
     </>;
   } else if (screen === "results") {
     if (searching) {
@@ -381,14 +782,14 @@ export default function Home() {
           <h1>No matches</h1><p className="lead">Edit your group and try again.</p>
           <button className="button button-primary" onClick={() => setScreen("group")}>Edit group</button>
         </> : liveResponse.outcome === "partial" ? <>
-          <h1>No matches for everyone</h1>
-          {[...liveResponse.partialGroups].sort((a, b) => b.personIds.length - a.personIds.length).map((group, groupIndex) => <section className="partial-section" key={`${group.personIds.join("-")}-${groupIndex}`}>
+          <div className="results-heading"><h1>No matches for everyone</h1>{filterControls}</div>
+          {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : filteredLivePartialGroups.map((group, groupIndex) => <section className="partial-section" key={`${group.personIds.join("-")}-${groupIndex}`}>
             <h2>{group.personIds.map((id) => personByRequestId[id]?.name).filter(Boolean).join(" & ")}</h2>
-            <div className="restaurant-list">{group.restaurants.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} onClick={() => openLiveRestaurant(restaurant)} />)}</div>
+            <div className="restaurant-list">{group.restaurants.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} personNames={personByRequestId} onlyPeopleIds={group.personIds} onClick={() => openLiveRestaurant(restaurant)} />)}</div>
           </section>)}
         </> : <>
-          <h1>Best matches</h1>
-          <div className="restaurant-list">{liveResponse.matches.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} onClick={() => openLiveRestaurant(restaurant)} />)}</div>
+          <div className="results-heading"><h1>Best matches</h1>{filterControls}</div>
+          {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : <div className="restaurant-list">{filteredLiveMatches.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} personNames={personByRequestId} onClick={() => openLiveRestaurant(restaurant)} />)}</div>}
         </>}
       </>;
     } else content = <>
@@ -397,16 +798,15 @@ export default function Home() {
         <h1>No matches</h1><p className="lead">Edit your group and try again.</p>
         <button className="button button-primary" onClick={() => setScreen("group")}>Edit group</button>
       </> : resultMode === "partial" ? <>
-        <h1>No matches for everyone</h1>
-        {(people.length >= 3 ? partialGroups : partialGroups.slice(0, 2)).map((group, groupIndex) => <section className="partial-section" key={groupIndex}>
-          <h2>{group.map((person) => person.name).join(" & ")}</h2>
-          <div className="restaurant-list"><RestaurantCard restaurant={sampleRestaurant} onClick={openSampleRestaurant} />
-          <RestaurantCard restaurant={{ ...sampleRestaurant, id: `${sampleRestaurant.id}-again` }} onClick={openSampleRestaurant} /></div>
+        <div className="results-heading"><h1>No matches for everyone</h1>{filterControls}</div>
+        {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : filteredDemoPartialGroups.map((group, groupIndex) => <section className="partial-section" key={groupIndex}>
+          <h2>{group.people.map((person) => person.name).join(" & ")}</h2>
+          <div className="restaurant-list">{group.restaurants.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} samplePreviews onClick={openSampleRestaurant} />)}</div>
         </section>)}
       </> : <>
-        <h1>Example results</h1>
+        <div className="results-heading"><h1>Example results</h1>{filterControls}</div>
         <p className="small">Sample menu record for layout review</p>
-        <RestaurantCard restaurant={sampleRestaurant} onClick={() => openSampleRestaurant()} />
+        {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : <RestaurantCard restaurant={sampleRestaurant} samplePreviews onClick={() => openSampleRestaurant()} />}
       </>}
       <div className="preview-controls" aria-label="Preview result states">
         <span>Preview state</span>
@@ -517,21 +917,100 @@ export default function Home() {
     content = <section><h1>Welcome</h1><button className="button button-primary" onClick={() => setScreen("welcome")}>Continue</button></section>;
   }
 
-  return <div className="app"><div className="device">{header}<main><div className={`content screen-${screen}`}>{content}</div></main></div>
+  return <div className="app"><div className="device">{header}<main><div className={`content screen-${screen}`}>{content}</div>
+    {screen !== "needs" && <p className="privacy-note">Your group’s names stay in this browser tab. When you search, dietary needs are sent to the search service. Other app users can’t see your group’s information. The browser clears its local copy when you close the tab.</p>}
+  </main></div>
     {removePrompt && <Dialog title={removePrompt.kind === "need"
       ? `Remove ${draft?.needs.find((need) => need.id === removePrompt.id)?.label ?? "this need"}?`
       : `Are you sure you want to remove “${people.find((person) => person.id === removePrompt.id)?.name ?? "this person"}”?`}>
       <div className="dialog-actions"><button className="button button-secondary" onClick={() => setRemovePrompt(null)}>Cancel</button><button className="button button-danger" onClick={confirmRemoval}>Remove</button></div>
     </Dialog>}
-    {exitPrompt && <Dialog title="Are you sure you want to exit without saving changes?">
-      <div className="dialog-actions"><button className="button button-secondary" onClick={() => setExitPrompt(false)}>Stay</button><button className="button button-danger" onClick={() => { setExitPrompt(false); setDraft(null); setScreen("group"); }}>Exit</button></div>
+    {exitPrompt && <Dialog title={`Save ${draft?.name.trim() ? `${draft.name.trim()}'s` : "this person's"} changes before returning to My group?`}>
+      <div className="dialog-actions">
+        <button className="button button-primary" onClick={confirmPersonSaveAndExit}>Save and return</button>
+        <button className="button button-danger" onClick={discardPersonDraft}>Discard changes</button>
+        <button className="button button-secondary" onClick={() => setExitPrompt(null)}>Keep editing</button>
+      </div>
+    </Dialog>}
+    {needsExitPrompt && <Dialog title="Save your dietary-need changes before returning?">
+      <div className="dialog-actions">
+        <button className="button button-primary" onClick={() => saveSelectedNeeds()}>Save and return</button>
+        <button className="button button-danger" onClick={discardSelectedNeeds}>Discard changes</button>
+        <button className="button button-secondary" onClick={() => setNeedsExitPrompt(false)}>Keep editing</button>
+      </div>
     </Dialog>}
   </div>;
 }
 
-function RestaurantCard({ restaurant, onClick }: { restaurant: RestaurantResult; onClick: () => void }) {
+function FilterEmptyState({ onClear }: { onClear: () => void }) {
+  return <section className="filter-empty" role="status">
+    <h2>No restaurants match all selected categories</h2>
+    <button className="button button-secondary" onClick={onClear}>Clear filters</button>
+  </section>;
+}
+
+function CategoryFilter({
+  categories,
+  expanded,
+  selected,
+  appliedCount,
+  onToggleExpanded,
+  onToggleCategory,
+  onApply,
+  onClear,
+}: {
+  categories: string[];
+  expanded: boolean;
+  selected: string[];
+  appliedCount: number;
+  onToggleExpanded: () => void;
+  onToggleCategory: (category: string) => void;
+  onApply: () => void;
+  onClear: () => void;
+}) {
+  return <div className="category-filter">
+    <button className="filter-trigger" type="button" aria-expanded={expanded} onClick={onToggleExpanded}>
+      Filter{appliedCount ? ` · ${appliedCount}` : ""}<span aria-hidden="true">{expanded ? "−" : "+"}</span>
+    </button>
+    {expanded && <section className="filter-panel" aria-label="Filter restaurants by category">
+      <h2>Restaurant categories</h2>
+      <div className="filter-options">
+        {categories.map((category) => <label className="filter-option" key={category}>
+          <input type="checkbox" checked={selected.includes(category)} onChange={() => onToggleCategory(category)} />
+          <span>{formatCuisineTypes([category])}</span>
+        </label>)}
+      </div>
+      <div className="filter-actions">
+        <button className="button button-primary" onClick={onApply}>Apply</button>
+        <button className="button button-secondary" onClick={onClear}>Clear filters</button>
+      </div>
+    </section>}
+  </div>;
+}
+
+function RestaurantCard({
+  restaurant,
+  personNames = {},
+  onlyPeopleIds,
+  samplePreviews = false,
+  onClick,
+}: {
+  restaurant: RestaurantResult;
+  personNames?: Record<string, Person>;
+  onlyPeopleIds?: string[];
+  samplePreviews?: boolean;
+  onClick: () => void;
+}) {
+  const previews = restaurantPreview(restaurant, personNames, onlyPeopleIds);
   return <button className="restaurant-card" onClick={onClick}>
-    <span><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}</span>
+    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
+      {previews.length > 0 && <span className="restaurant-previews" aria-label="Suggested menu previews">
+        {previews.map(({ meal, personName }) => <span className="restaurant-preview" key={`${personName}-${meal.id}`}><span className="preview-meal-name">{meal.name}</span><span className="preview-person">For {personName}</span></span>)}
+      </span>}
+      {samplePreviews && <span className="restaurant-previews sample-previews" aria-label="Sample menu previews, not matched to group members">
+        {sampleMenuItems.slice(0, 2).map((item) => <span className="restaurant-preview" key={item.id}><span className="preview-meal-name">{item.name}</span><span className="preview-person">Sample only · not matched</span></span>)}
+      </span>}
+    </span>
     <span className="chevron" aria-hidden="true">›</span>
   </button>;
 }
