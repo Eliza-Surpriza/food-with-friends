@@ -637,7 +637,7 @@ export default function Home() {
     content = <>
       <div className="needs-topbar">
         <button className="back-link" onClick={handleNeedsBack}><span aria-hidden="true">←</span> Back</button>
-        <button className="button button-primary needs-done" onClick={saveSelectedNeeds}>Done</button>
+        <button className="button button-primary needs-done" onClick={() => saveSelectedNeeds()}>Done</button>
       </div>
       <h1>Dietary needs</h1>
       <p className="small">Select needs and choose a level for each one.</p>
@@ -869,7 +869,7 @@ export default function Home() {
     </Dialog>}
     {needsExitPrompt && <Dialog title="Save your dietary-need changes before returning?">
       <div className="dialog-actions">
-        <button className="button button-primary" onClick={saveSelectedNeeds}>Save and return</button>
+        <button className="button button-primary" onClick={() => saveSelectedNeeds()}>Save and return</button>
         <button className="button button-danger" onClick={discardSelectedNeeds}>Discard changes</button>
         <button className="button button-secondary" onClick={() => setNeedsExitPrompt(false)}>Keep editing</button>
       </div>
