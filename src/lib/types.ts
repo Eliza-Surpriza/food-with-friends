@@ -48,7 +48,27 @@ export type Source = {
 };
 
 export type Citation = Source & {
+  evidenceId?: string;
+  factType?: string;
+  factStatus?: string;
+  subject?: string;
+  statement?: string;
   excerpt?: string;
+  sourceLocation?: string | null;
+};
+
+export type SelectedComponent = {
+  id: string;
+  name: string;
+  group: string;
+  selectionMode: string;
+  facts: Array<{
+    id: string;
+    subject: string;
+    statement: string;
+    status: string;
+    citations: Citation[];
+  }>;
 };
 
 export type IngredientDisclosure =
@@ -77,6 +97,7 @@ export type MealSuggestion = {
   description: string;
   ingredientDisclosure: IngredientDisclosure;
   ingredients: Ingredient[];
+  components?: SelectedComponent[];
   imageUrl: string | null;
   sources: Source[];
   citations: Citation[];

@@ -83,8 +83,7 @@ function isRestaurantResult(value: unknown): boolean {
       && typeof note.statement === "string"
       && (typeof note.location === "string" || note.location === null)
       && Array.isArray(note.citations)
-      && note.citations.every((citation) => isSource(citation)
-        && (!("excerpt" in citation) || typeof citation.excerpt === "string")))
+      && note.citations.every(isCitation))
     && Array.isArray(restaurant.people)
     && restaurant.people.every((person) => Boolean(person)
       && typeof person.personId === "string"
@@ -120,12 +119,12 @@ function isMeal(value: unknown): boolean {
     && ["complete_ingredient_list", "description_only", "not_stated", "unknown"].includes(String(meal.ingredientDisclosure))
     && Array.isArray(meal.ingredients)
     && meal.ingredients.every(isIngredient)
+    && (!("components" in meal) || (Array.isArray(meal.components) && meal.components.every(isSelectedComponent)))
     && (meal.imageUrl === null || isHttpsUrl(meal.imageUrl))
     && Array.isArray(meal.sources)
     && meal.sources.every(isSource)
     && Array.isArray(citations)
-    && citations.every((citation) => isSource(citation)
-      && (!("excerpt" in citation) || typeof citation.excerpt === "string"))
+    && citations.every(isCitation)
     && Array.isArray(meal.warnings)
     && meal.warnings.every((warning) => typeof warning === "string");
 }
@@ -137,6 +136,38 @@ function isIngredient(value: unknown): boolean {
     && ["ingredient_list", "menu_description", "other_source", "unknown"].includes(String(ingredient.evidenceType))
     && Array.isArray(ingredient.evidenceIds)
     && ingredient.evidenceIds.every((id) => typeof id === "string");
+}
+
+function isCitation(value: unknown): boolean {
+  if (!isSource(value)) return false;
+  const citation = value as Record<string, unknown>;
+  return (!("evidenceId" in citation) || typeof citation.evidenceId === "string")
+    && (!("factType" in citation) || typeof citation.factType === "string")
+    && (!("factStatus" in citation) || typeof citation.factStatus === "string")
+    && (!("subject" in citation) || typeof citation.subject === "string")
+    && (!("statement" in citation) || typeof citation.statement === "string")
+    && (!("excerpt" in citation) || typeof citation.excerpt === "string")
+    && (!("sourceLocation" in citation) || citation.sourceLocation === null || typeof citation.sourceLocation === "string");
+}
+
+function isSelectedComponent(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const component = value as Record<string, unknown>;
+  return typeof component.id === "string"
+    && typeof component.name === "string"
+    && typeof component.group === "string"
+    && typeof component.selectionMode === "string"
+    && Array.isArray(component.facts)
+    && component.facts.every((value) => {
+      if (!value || typeof value !== "object") return false;
+      const fact = value as Record<string, unknown>;
+      return typeof fact.id === "string"
+        && typeof fact.subject === "string"
+        && typeof fact.statement === "string"
+        && typeof fact.status === "string"
+        && Array.isArray(fact.citations)
+        && fact.citations.every(isCitation);
+    });
 }
 
 function isHttpsUrl(value: unknown): value is string {

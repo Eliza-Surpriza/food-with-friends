@@ -10,6 +10,7 @@ import {
   severityInfo,
   type MealSuggestion,
   type IngredientDisclosure,
+  type Citation,
   type Person,
   type RestrictionType,
   type RestaurantResult,
@@ -65,14 +66,66 @@ function Dialog({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function SourceLinks({ sources }: { sources: RestaurantResult["sources"] }) {
-  if (!sources.length) return <p className="muted">No source links available.</p>;
+function isUnknownAllergenWarning(warning: string): boolean {
+  return warning.startsWith("The allergen status for this menu item is not confirmed");
+}
+
+function SourceLinks({
+  sources,
+  citations = [],
+}: {
+  sources: RestaurantResult["sources"];
+  citations?: Citation[];
+}) {
+  const grouped = new Map<string, {
+    url: string;
+    labels: Set<string>;
+    checkedDates: Set<string>;
+    descriptions: Set<string>;
+    locations: Set<string>;
+  }>();
+  const getGroup = (url: string) => {
+    try {
+      const normalizedUrl = new URL(url);
+      normalizedUrl.hash = "";
+      if (normalizedUrl.pathname.length > 1) normalizedUrl.pathname = normalizedUrl.pathname.replace(/\/+$/, "");
+      const key = normalizedUrl.toString();
+      let group = grouped.get(key);
+      if (!group) {
+        group = { url, labels: new Set(), checkedDates: new Set(), descriptions: new Set(), locations: new Set() };
+        grouped.set(key, group);
+      }
+      return group;
+    } catch {
+      let group = grouped.get(url);
+      if (!group) {
+        group = { url, labels: new Set(), checkedDates: new Set(), descriptions: new Set(), locations: new Set() };
+        grouped.set(url, group);
+      }
+      return group;
+    }
+  };
+  for (const source of sources) {
+    const group = getGroup(source.url);
+    if (source.label.trim()) group.labels.add(source.label.trim());
+    if (source.lastCheckedOn.trim() && source.lastCheckedOn !== "Not recorded") group.checkedDates.add(source.lastCheckedOn.trim());
+  }
+  for (const citation of citations) {
+    const group = getGroup(citation.url);
+    if (citation.label.trim()) group.labels.add(citation.label.trim());
+    if (citation.lastCheckedOn.trim() && citation.lastCheckedOn !== "Not recorded") group.checkedDates.add(citation.lastCheckedOn.trim());
+    if (citation.excerpt?.trim()) group.descriptions.add(citation.excerpt.trim());
+    if (citation.sourceLocation?.trim()) group.locations.add(citation.sourceLocation.trim());
+  }
+  if (!grouped.size) return <p className="muted">No source links available.</p>;
   return (
     <ul className="source-list">
-      {sources.map((source) => (
-        <li key={source.id}>
-          <a href={source.url} target="_blank" rel="noreferrer">{source.label} ↗</a>
-          <span className="source-meta">Checked {source.lastCheckedOn}</span>
+      {[...grouped.entries()].map(([key, source]) => (
+        <li key={key}>
+          <a href={source.url} target="_blank" rel="noreferrer">{[...source.labels].join(" · ") || "Restaurant source"} ↗</a>
+          {source.checkedDates.size > 0 && <span className="source-meta">Checked {[...source.checkedDates].join("; ")}</span>}
+          {source.locations.size > 0 && <span className="source-meta">Sections: {[...source.locations].join("; ")}</span>}
+          {source.descriptions.size > 0 && <span className="source-meta">Evidence: {[...source.descriptions].join("; ")}</span>}
         </li>
       ))}
     </ul>
@@ -92,6 +145,7 @@ export default function Home() {
   const [removePrompt, setRemovePrompt] = useState<Removal | null>(null);
   const [exitPrompt, setExitPrompt] = useState(false);
   const [selectedRestaurant, setSelectedRestaurant] = useState<RestaurantResult | null>(null);
+  const [selectedRestaurantIsSample, setSelectedRestaurantIsSample] = useState(false);
   const [selectedMeal, setSelectedMeal] = useState<MealSuggestion | SampleMenuItem | null>(null);
   const [resultMode, setResultMode] = useState<ResultMode>("best");
   const [liveResponse, setLiveResponse] = useState<SearchResponse | null>(null);
@@ -167,6 +221,7 @@ export default function Home() {
 
   const search = async () => {
     setSelectedRestaurant(null);
+    setSelectedRestaurantIsSample(false);
     setSelectedMeal(null);
     setLiveResponse(null);
     setPersonByRequestId({});
@@ -191,11 +246,13 @@ export default function Home() {
 
   const openSampleRestaurant = () => {
     setSelectedRestaurant(sampleRestaurant);
+    setSelectedRestaurantIsSample(true);
     setScreen("restaurant");
   };
 
   const openLiveRestaurant = (restaurant: RestaurantResult) => {
     setSelectedRestaurant(restaurant);
+    setSelectedRestaurantIsSample(false);
     setScreen("restaurant");
   };
 
@@ -359,7 +416,7 @@ export default function Home() {
       </div>
     </>;
   } else if (screen === "restaurant" && selectedRestaurant) {
-    const isSampleRestaurant = selectedRestaurant.id.startsWith(sampleRestaurant.id);
+    const isSampleRestaurant = selectedRestaurantIsSample;
     content = <>
       <button className="back-link" onClick={() => setScreen("results")}><span aria-hidden="true">←</span> Back to results</button>
       {isSampleRestaurant && <div className="prototype-note"><strong>Sample menu only.</strong> No suitability has been determined for anyone in your group.</div>}
@@ -381,22 +438,18 @@ export default function Home() {
             {entry.meals.map((meal) => <button className="meal-card" key={meal.id} onClick={() => { setSelectedMeal(meal); setScreen("meal"); }}>
               <span className="meal-card-name">{meal.name}</span>
               <span className={`meal-status status-${meal.matchStatus}`}>{meal.matchStatus === "as_listed" ? "As listed" : meal.matchStatus === "modification" ? "Modification" : "Uncertain"}</span>
+              {meal.warnings.some(isUnknownAllergenWarning) && <span className="meal-card-warning">Allergen status not confirmed</span>}
               <span className="meal-role">{meal.servingRole.replace("_", " ")}</span>
             </button>)}
           </div> : <p className="muted">No menu suggestions for this person.</p>}
         </section>;
       })}
-      <section className="detail-section"><h2>Sources</h2><SourceLinks sources={selectedRestaurant.sources} /></section>
+      <section className="detail-section"><h2>Sources</h2><SourceLinks sources={selectedRestaurant.sources} citations={selectedRestaurant.allergyNotes.flatMap((note) => note.citations)} /></section>
       {selectedRestaurant.warnings.length > 0 && <section className="detail-section"><h2>Warnings</h2><ul className="warning-list">{selectedRestaurant.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       {selectedRestaurant.allergyNotes.length > 0 && <section className="detail-section"><h2>Restaurant allergy and preparation notes</h2>
         <ul className="source-list citation-list">{selectedRestaurant.allergyNotes.map((note) => <li key={note.id}>
           <strong>{note.subject}:</strong> {note.statement}
           {note.location && <span className="source-meta">Applies to: {note.location}</span>}
-          {note.citations.map((citation) => <div key={`${note.id}-${citation.id}`}>
-            <a href={citation.url} target="_blank" rel="noreferrer">{citation.label} ↗</a>
-            {citation.excerpt && <span className="source-meta">{citation.excerpt}</span>}
-            {citation.lastCheckedOn && <span className="source-meta">Last checked: {citation.lastCheckedOn}</span>}
-          </div>)}
         </li>)}</ul>
       </section>}
     </>;
@@ -406,6 +459,9 @@ export default function Home() {
     const ingredients = isSampleMeal
       ? meal.ingredients.map((item) => `${item.name}${"status" in item && item.status ? ` — ${item.status}` : ""}`)
       : meal.ingredients.map((item) => item.name);
+    const ingredientSourceNotes = isSampleMeal ? [] : [...new Set(meal.citations
+      .filter((citation) => citation.factType === "ingredient" && citation.statement)
+      .map((citation) => citation.statement!))];
     const mealSources = isSampleMeal
       ? selectedRestaurant.sources.filter((source) => meal.sourceIds.includes(source.id))
       : meal.sources;
@@ -417,6 +473,8 @@ export default function Home() {
         ...("allergenFacts" in meal ? meal.allergenFacts.map((fact) => `${fact.allergen}: ${fact.status}. ${fact.sourceObservation}`) : []),
       ]
       : meal.warnings;
+    const prominentWarnings = mealWarnings.filter(isUnknownAllergenWarning);
+    const otherWarnings = mealWarnings.filter((warning) => !isUnknownAllergenWarning(warning));
     const personEntry = isSampleMeal ? undefined : selectedRestaurant.people.find((entry) => entry.meals.some((item) => item.id === meal.id));
     const personName = personEntry ? personByRequestId[personEntry.personId]?.name : undefined;
     const ingredientDisclosure: IngredientDisclosure = meal.ingredientDisclosure as IngredientDisclosure;
@@ -424,29 +482,36 @@ export default function Home() {
       <button className="back-link" onClick={() => setScreen("restaurant")}><span aria-hidden="true">←</span> Back to {selectedRestaurant.name}</button>
       {isSampleMeal && <div className="prototype-note"><strong>Sample item only.</strong> It has not been assessed against your group's needs.</div>}
       <h1>{meal.name}</h1>
+      {prominentWarnings.length > 0 && <section className="detail-section allergy-warning-priority" aria-label="Important allergy warning">
+        <h2>Allergen information to confirm</h2>
+        <ul className="warning-list">{prominentWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+      </section>}
       <p className="meal-detail-person">{selectedRestaurant.name}{personName ? ` · for ${personName}` : ""}</p>
       {!isSampleMeal && meal.imageUrl && <img className="meal-image" src={meal.imageUrl} alt={meal.name} />}
       <section className="detail-section"><h2>Description</h2><p>{meal.description}</p></section>
       {!isSampleMeal && <section className="detail-section"><h2>Match details</h2>
         <p>{meal.matchStatus === "as_listed" ? "Suggested as listed" : meal.matchStatus === "modification" ? "May work with a modification" : "Uncertain — check with the restaurant"}</p>
         {meal.modification && <p><strong>Ask the restaurant:</strong> {meal.modification}</p>}
+        {meal.components && meal.components.length > 0 && <>
+          <h3>Selected menu choices</h3>
+          <ul>{meal.components.map((component) => <li key={component.id}>
+            <strong>{component.name}</strong>
+            {component.facts.length > 0 && <ul>{component.facts.map((fact) => <li key={fact.id}>{fact.statement}</li>)}</ul>}
+          </li>)}</ul>
+        </>}
         <p>{meal.recommendationReason}</p>
       </section>}
       <section className="detail-section"><h2>Ingredients</h2>
-        {ingredients.length > 0 ? <ul>{ingredients.map((ingredient) => <li key={ingredient}>{ingredient}</li>)}</ul> : <p className="muted">No ingredient details listed.</p>}
+        {ingredients.length > 0 ? <ul>{ingredients.map((ingredient) => <li key={ingredient}>{ingredient}</li>)}</ul>
+          : ingredientSourceNotes.length > 0 ? <ul>{ingredientSourceNotes.map((note) => <li key={note}>The reviewed menu information says: {note}</li>)}</ul>
+          : <p className="muted">No ingredient details listed.</p>}
         <p className="ingredient-note">{ingredientDisclosureText(ingredientDisclosure)}</p>
       </section>
       <section className="detail-section"><h2>Price</h2><p>{meal.price ?? "Not listed"}</p></section>
-      <section className="detail-section"><h2>Sources</h2><SourceLinks sources={mealSources} />
-        {!isSampleMeal && meal.citations.length > 0 && <ul className="source-list citation-list">{meal.citations.map((citation) => <li key={`${citation.id}-${citation.url}`}>
-          <a href={citation.url} target="_blank" rel="noreferrer">{citation.label} ↗</a>
-          {citation.excerpt && <span className="source-meta">{citation.excerpt}</span>}
-        </li>)}</ul>}
-      </section>
-      <section className="detail-section"><h2>Warnings</h2><ul className="warning-list">
-        {mealWarnings.map((warning) => <li key={warning}>{warning}</li>)}
-        {!mealWarnings.length && <li>Confirm ingredients and preparation with the restaurant. Recommendations are not safety guarantees.</li>}
-      </ul></section>
+      <section className="detail-section"><h2>Sources</h2><SourceLinks sources={mealSources} citations={isSampleMeal ? [] : meal.citations} /></section>
+      {otherWarnings.length > 0 && <section className="detail-section"><h2>Warnings</h2><ul className="warning-list">
+        {otherWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+      </ul></section>}
     </>;
   } else {
     content = <section><h1>Welcome</h1><button className="button button-primary" onClick={() => setScreen("welcome")}>Continue</button></section>;

@@ -9,6 +9,8 @@
 -- Edit history: 2026-11-29 14:15 America/Denver — Added source-scoped menu
 -- components, current component allergen markers, gluten-friendly environment
 -- wording, and conditional flat-grill dairy evidence. All records stay draft.
+-- Edit history: 2026-11-30 11:29 America/Denver — Replaced quoted gluten-friendly
+-- wording with plain text and ensured Costa Vida notes are refreshed on import.
 
 begin;
 
@@ -333,7 +335,7 @@ values
    'customization', 'Gluten-friendly tortilla option',
    'The Provo pickup listing names this option Gluten-friendly Corn Tortilla. Costa Vida says it offers many gluten-friendly options through entrée customization, but cannot guarantee zero contamination due to the potential of flour in the air.',
    'stated', 'restaurant', 'draft', 'draft',
-   'Use Costa Vida wording “gluten-friendly”; do not call it gluten-free. The restaurant-wide flour-in-the-air warning also applies.'),
+   'Use the Costa Vida term gluten-friendly; do not describe the option as gluten-free. The restaurant-wide flour-in-the-air warning also applies.'),
   ('cv-review-fact-gluten-friendly-tortilla-dairy', 'costa-vida-sample', 'cv-component-gluten-friendly-corn-tortilla',
    'allergen', 'Dairy - Gluten-friendly Corn Tortilla preparation',
    'Costa Vida says the Corn Tortilla includes dairy when crisped on the flat grill. The source does not say whether another preparation is available; ask restaurant staff about options.',
@@ -531,6 +533,7 @@ where id = 'cv-review-evidence-gluten-friendly-tortilla-menu';
 
 update public.menu_facts
 set statement = 'Costa Vida says: "We are proud to offer many gluten-friendly options to our guests through entrée customization. While we have processes in place to reduce gluten coming in contact with your food, we cannot guarantee zero contamination due to the potential of flour in the air."',
+    uncertainty_notes = 'Use the Costa Vida term gluten-friendly; do not describe the option as gluten-free. The restaurant-wide flour-in-the-air warning also applies.',
     review_status = 'draft', record_status = 'draft'
 where id = 'cv-review-fact-gluten-air';
 
@@ -548,6 +551,7 @@ where id = 'cv-review-fact-flour-tortilla-dairy';
 
 update public.menu_facts
 set statement = 'The Provo pickup listing names this option Gluten-friendly Corn Tortilla. Costa Vida says it offers many gluten-friendly options through entrée customization, but cannot guarantee zero contamination due to the potential of flour in the air.',
+    uncertainty_notes = 'Use the Costa Vida term gluten-friendly; do not describe the option as gluten-free. The restaurant-wide flour-in-the-air warning also applies.',
     review_status = 'draft', record_status = 'draft'
 where id = 'cv-review-fact-gluten-friendly-tortilla';
 
