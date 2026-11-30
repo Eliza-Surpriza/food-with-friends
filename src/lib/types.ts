@@ -125,7 +125,7 @@ export const RESTRICTIONS: Array<{ type: Exclude<RestrictionType, "custom">; lab
   { type: "peanuts", label: "Peanuts" },
   { type: "tree_nuts", label: "Tree nuts" },
   { type: "shellfish", label: "Shellfish" },
-  { type: "finfish", label: "Finfish" },
+  { type: "finfish", label: "Fish" },
   { type: "eggs", label: "Eggs" },
   { type: "soy", label: "Soy" },
   { type: "sesame", label: "Sesame" },
