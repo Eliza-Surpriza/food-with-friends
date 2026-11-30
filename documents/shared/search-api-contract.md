@@ -52,10 +52,22 @@ The response has an `outcome` of `full`, `partial`, or `none`.
         {
           "id": "r1",
           "name": "Restaurant name",
+          "cuisineTypes": ["mexican", "pizza"],
           "cities": ["Provo", "Orem"],
           "price": "$12–$20",
           "sources": [],
           "warnings": [],
+          "allergyNotes": [
+            {
+              "id": "fact-1",
+              "subject": "Kitchen preparation",
+              "statement": "The restaurant states that the kitchen is open/shared.",
+              "location": null,
+              "citations": [
+                { "id": "source-1", "url": "https://example.com/allergens", "label": "Allergen information", "type": "official_restaurant_page", "lastCheckedOn": "2026-11-29", "excerpt": "..." }
+              ]
+            }
+          ],
           "people": [
             {
               "personId": "p1",
@@ -69,6 +81,23 @@ The response has an `outcome` of `full`, `partial`, or `none`.
                   "servingRoleBasis": "The menu lists Burritos under Entrees.",
                   "recommendationReason": "...",
                   "modification": null,
+                  "components": [
+                    {
+                      "id": "component-1",
+                      "name": "Gluten-friendly Corn Tortilla",
+                      "group": "tortilla",
+                      "selectionMode": "choice",
+                      "facts": [
+                        {
+                          "id": "fact-2",
+                          "subject": "Dairy - Corn Tortilla preparation",
+                          "statement": "The restaurant says the Corn Tortilla includes dairy when crisped on the flat grill.",
+                          "status": "unclear",
+                          "citations": []
+                        }
+                      ]
+                    }
+                  ],
                   "description": "Full meal: The menu lists Burritos under Entrees.",
                   "ingredientDisclosure": "description_only",
                   "ingredients": [
@@ -100,6 +129,9 @@ The response has an `outcome` of `full`, `partial`, or `none`.
 - `outcome: "none"`: neither full nor partial matches exist; both arrays are empty.
 - Return restaurants in ranking order. Order partial groups by participant count, largest first. A restaurant may appear in more than one partial group.
 - Each restaurant represents one restaurant chain/catalog entry and includes `cities`, the distinct cities where known locations of that chain exist in the catalog. The catalog may retain individual location records underneath the chain entry. Do not imply that every menu item is available at every location; include that uncertainty in `warnings` where relevant. Also include the best available `price` string (or `null` if unknown), restaurant-level `sources` and `warnings`, plus meal options grouped by `personId`.
+- Each restaurant includes `cuisineTypes`, a list of reviewed descriptive cuisine/style labels. Labels can include types such as `pizza`, `italian`, `mexican`, `sushi`, `indian`, and `burgers`; they do not indicate allergy suitability.
+- Return reviewed restaurant-level allergy or preparation observations in `allergyNotes`. Each note includes its stable fact `id`, `subject`, source-backed `statement`, optional human-readable `location` when it applies to one location, and evidence-linked `citations` containing source URL, last-checked date, and excerpt when available. Also include a concise rendering of each note in restaurant `warnings`, where the frontend displays warning text. A cited note reports what the source says; it must not be converted into a blanket safe/unsafe judgment about a restaurant or person. Keep uncertainty visible and advise users to confirm preparation and cross-contact practices with the restaurant.
+- Collect these notes during maintainer source review and publish them only after human review. Link them as restaurant-level `preparation` facts (`menu_item_id` null) to published evidence. Do not add unverified interpretations or infer safety from phrases such as "designated fryer" or "open kitchen."
 - The AI recommendation service interprets the submitted restrictions against reviewed catalog facts, then selects and ranks meals from the published catalog for each person. Each meal's `id` identifies a reviewed catalog item. The backend resolves `name` from that catalog record after validating the selected ID; do not trust or display a model-generated name. A catalog item represents the menu-named offering. Its exact name must match the restaurant's menu; do not append serving-role, category, or configuration labels such as “Full Meal,” “Side,” or “configurable menu item.” If the restaurant says the offering is customizable, record that in its description with evidence, while keeping the menu name unchanged. The AI may suggest only a menu-backed modification, and cannot invent dishes, ingredients, restaurant policies, or sources. If restriction-to-fact interpretation is ambiguous or evidence is insufficient, return uncertainty rather than assuming a match.
 - The service sends the full group's opaque IDs and restriction data to the AI so it can prioritize shared restaurant coverage. It does not send participant names. Deterministic post-validation checks schema, catalog source IDs, known conflicts, and required warnings; it does not choose or rank the meals.
 - Each meal's `matchStatus` is `as_listed`, `modification`, or `uncertain`. Include the suggested `modification` when relevant, phrased as a request to the restaurant where appropriate (for example, ask for a salad without croutons).
@@ -109,6 +141,9 @@ The response has an `outcome` of `full`, `partial`, or `none`.
 - Prefer a suitable `full_meal` for each person. For a person at a restaurant with no suitable full-meal option, a suitable `side` may be returned as a fallback and must be clearly labeled. Do not describe a side as a full meal.
 - `recommendationReason` briefly explains why the AI selected the item and what evidence or uncertainty matters. Do not call an item safe or allergen-free.
 - Each meal includes `description`, `ingredientDisclosure`, `ingredients`, optional `imageUrl`, and meal-level `sources` and `warnings`.
+- Each meal includes `components`, the menu-backed choices the AI used for its recommendation. Each component has its stable catalog ID, restaurant-sourced name, customization `group`, `selectionMode` (`choice`, `optional`, `included`, or `required`), and the source-backed `facts` that apply to that component, with citations. Component allergen facts must not be treated as applying to other choices or to the whole dish unless the catalog explicitly says so. The AI returns selected component IDs and cited fact IDs; the backend validates that each selected component is linked to that exact menu item, that all included components and a choice in every choice group are returned, and only applies the selected components' allergen facts.
+- Keep selectable components separate from assembled menu items. Preserve restaurant labels such as **“Gluten-friendly Corn Tortilla”** when the menu uses that wording; do not relabel it “gluten-free.” For Costa Vida, show the restaurant's statement that it offers many gluten-friendly options through entrée customization and its environment warning: it has processes to reduce gluten contact, but cannot guarantee zero contamination because flour may be in the air. Link that warning to its allergen guide citation and retain `uncertain` status for a gluten/wheat restriction.
+- Preserve conditional allergen wording verbatim in meaning and with its preparation condition. For Costa Vida tortillas, the source says they **include dairy when crisped on the flat grill**. Display the condition, do not label the tortilla as always dairy-free or always dairy-containing, and let users ask staff whether another preparation is available; do not promise that an alternative can be made. Conditional facts produce `uncertain` status for a matching restriction and remain visible with citations.
 - `ingredientDisclosure` is `complete_ingredient_list`, `description_only`, `not_stated`, or `unknown`. Use `complete_ingredient_list` only for a definitive ingredient list for the exact item/configuration. Use `description_only` when ingredients are mentioned in menu text but may not be complete. Use `not_stated` only when a maintainer-reviewed source was checked and does not state the ingredients. Use `unknown` for missing, insufficient, conflicting, or unreviewed evidence; do not imply that this means the source was silent.
 - Allergen facts and descriptions must preserve all relevant source-backed information, including exact source wording, the item/component or preparation it applies to, review state, evidence excerpt/location, and uncertainty or conflict. The catalog and API may state that a source reports an allergen as present/contains, or that the status is unknown/unclear. Do not assert that an allergen is absent or that a dish is allergen-free, even when a source has no marker or an unmarked field; treat that as unknown for allergen presence. Ingredient `not_stated` describes disclosure completeness only and is not an allergen absence claim.
 - Each ingredient is an object with `name`, `evidenceType` (`ingredient_list`, `menu_description`, `other_source`, or `unknown`), and `evidenceIds` linking to reviewed evidence. Cite evidence for both the disclosure status and each ingredient claim. Do not infer a complete list from a menu description or a subset of known ingredients.
@@ -159,3 +194,5 @@ The response has an `outcome` of `full`, `partial`, or `none`.
 | 2026-11-18 20:04 America/Denver | Removed API confidence levels and specified transparent evidence details for users to assess. |
 | 2026-11-18 20:07 America/Denver | Selected OpenAI API and specified that its key is held as a server-side Supabase Function secret. |
 | 2026-11-18 20:38 America/Denver | Recorded chain-level restaurant entries with known cities, menu-named customizable offerings, source-attributed allergen facts without absence claims, and OpenAI restriction interpretation over the catalog. |
+| 2026-11-29 12:57 America/Denver | Added cuisine labels and cited restaurant-level allergy/preparation notes to search responses. |
+| 2026-11-29 14:15 America/Denver | Added selected menu components and component-scoped allergen facts to AI selection and response validation; specified Costa Vida gluten-friendly wording and conditional flat-grill dairy disclosure. |

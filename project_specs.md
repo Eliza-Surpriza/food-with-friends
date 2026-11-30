@@ -49,6 +49,8 @@ Use these restriction levels for each need:
 - Show specific menu items for specific people, including the person's name or nickname.
 - Show items that appear suitable as listed separately from items that may work with a modification. Clearly state the suggested modification, such as omitting cheese.
 - Represent each restaurant chain as one catalog entry with known local locations/cities beneath it. Show the cities where known locations exist; do not imply every menu item is available at every location. Show the most specific price information available and its location scope when known.
+- Store maintainer-reviewed cuisine/style labels per restaurant (for example Mexican, sushi, pizza, or burgers) and return them with restaurant search results for display. Labels are descriptive metadata, not allergy evidence or a search filter in v1.
+- During source review, capture explicit restaurant-level allergy and preparation notes, such as a designated fryer or a shared/open-kitchen statement. Save each note as a reviewed fact linked to the source URL, checked date, and supporting excerpt; return it as a restaurant warning with the citation so users can inspect the restaurant's wording. Do not infer that the restaurant or food is safe or unsafe from a note alone; preserve uncertainty and advise users to confirm practices directly.
 - When useful menu information is uncertain or incomplete, include the restaurant with a clear warning and rank it below restaurants with stronger evidence of suitable dishes.
 - For a room-level restriction, show the restaurant with a strong warning so the user can decide whether to consider it; do not automatically hide it.
 - When information is uncertain, tell the user to check with the restaurant before relying on the recommendation.
@@ -94,3 +96,4 @@ Use these restriction levels for each need:
 | 2026-11-18 19:45 America/Denver | Replaced the free-text ingredient caveat with the backend's evidence-backed disclosure categories. |
 | 2026-11-18 20:04 America/Denver | Removed confidence levels and required user-visible source, evidence, review, and uncertainty details for independent assessment. |
 | 2026-11-18 20:38 America/Denver | Added chain-level entries with known cities, customizable menu descriptions, and allergen reporting that preserves evidence without asserting allergen absence. |
+| 2026-11-29 12:57 America/Denver | Added restaurant cuisine labels and source-backed restaurant-level allergy and preparation notes for warning display. |

@@ -1,9 +1,9 @@
 -- Local development sample only. Every row stays draft until a maintainer
 -- verifies the source details and location availability for publication.
 
-insert into public.restaurant_chains (id, name, record_status)
-values ('costa-vida-sample', 'Costa Vida', 'draft')
-on conflict (id) do nothing;
+insert into public.restaurant_chains (id, name, cuisine_types, record_status)
+values ('costa-vida-sample', 'Costa Vida', array['mexican'], 'draft')
+on conflict (id) do update set cuisine_types = excluded.cuisine_types;
 
 insert into public.catalog_sources (
   id, chain_id, url, source_type, publisher, title, last_checked_on,
