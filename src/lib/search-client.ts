@@ -67,6 +67,8 @@ function isRestaurantResult(value: unknown): boolean {
   const restaurant = value as Partial<SearchResponse["matches"][number]>;
   return typeof restaurant.id === "string"
     && typeof restaurant.name === "string"
+    && Array.isArray(restaurant.cuisineTypes)
+    && restaurant.cuisineTypes.every((cuisine) => typeof cuisine === "string")
     && Array.isArray(restaurant.cities)
     && restaurant.cities.every((city) => typeof city === "string")
     && (typeof restaurant.price === "string" || restaurant.price === null)
@@ -74,6 +76,15 @@ function isRestaurantResult(value: unknown): boolean {
     && restaurant.sources.every(isSource)
     && Array.isArray(restaurant.warnings)
     && restaurant.warnings.every((warning) => typeof warning === "string")
+    && Array.isArray(restaurant.allergyNotes)
+    && restaurant.allergyNotes.every((note) => Boolean(note)
+      && typeof note.id === "string"
+      && typeof note.subject === "string"
+      && typeof note.statement === "string"
+      && (typeof note.location === "string" || note.location === null)
+      && Array.isArray(note.citations)
+      && note.citations.every((citation) => isSource(citation)
+        && (!("excerpt" in citation) || typeof citation.excerpt === "string")))
     && Array.isArray(restaurant.people)
     && restaurant.people.every((person) => Boolean(person)
       && typeof person.personId === "string"

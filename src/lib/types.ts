@@ -91,10 +91,18 @@ export type RestaurantPersonSuggestions = {
 export type RestaurantResult = {
   id: string;
   name: string;
+  cuisineTypes: string[];
   cities: string[];
   price: string | null;
   sources: Source[];
   warnings: string[];
+  allergyNotes: Array<{
+    id: string;
+    subject: string;
+    statement: string;
+    location: string | null;
+    citations: Citation[];
+  }>;
   people: RestaurantPersonSuggestions[];
 };
 

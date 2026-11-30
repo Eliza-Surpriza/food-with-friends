@@ -41,6 +41,10 @@ function formatRestaurantCities(cities: string[]): string {
   return cities.length > 0 ? cities.join(", ") : "City not verified";
 }
 
+function formatCuisineTypes(cuisines: string[]): string {
+  return cuisines.map((cuisine) => cuisine.replaceAll("_", " ").replace(/(^|\s)\S/g, (letter) => letter.toUpperCase())).join(", ");
+}
+
 function SeverityMarker({ value }: { value: Severity }) {
   return (
     <svg className={`severity-marker marker-${value}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -360,6 +364,7 @@ export default function Home() {
       {isSampleRestaurant && <div className="prototype-note"><strong>Sample menu only.</strong> No suitability has been determined for anyone in your group.</div>}
       <h1>{selectedRestaurant.name}</h1>
       <p className="restaurant-meta">{formatRestaurantCities(selectedRestaurant.cities)} · {selectedRestaurant.price ?? "Price not available"}</p>
+      {selectedRestaurant.cuisineTypes.length > 0 && <p className="restaurant-meta">Cuisine: {formatCuisineTypes(selectedRestaurant.cuisineTypes)}</p>}
       {isSampleRestaurant ? <section className="meal-section">
         <h2>Sample menu items</h2>
         <div className="meal-row" aria-label="Sample menu items">
@@ -382,6 +387,17 @@ export default function Home() {
       })}
       <section className="detail-section"><h2>Sources</h2><SourceLinks sources={selectedRestaurant.sources} /></section>
       {selectedRestaurant.warnings.length > 0 && <section className="detail-section"><h2>Warnings</h2><ul className="warning-list">{selectedRestaurant.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
+      {selectedRestaurant.allergyNotes.length > 0 && <section className="detail-section"><h2>Restaurant allergy and preparation notes</h2>
+        <ul className="source-list citation-list">{selectedRestaurant.allergyNotes.map((note) => <li key={note.id}>
+          <strong>{note.subject}:</strong> {note.statement}
+          {note.location && <span className="source-meta">Applies to: {note.location}</span>}
+          {note.citations.map((citation) => <div key={`${note.id}-${citation.id}`}>
+            <a href={citation.url} target="_blank" rel="noreferrer">{citation.label} ↗</a>
+            {citation.excerpt && <span className="source-meta">{citation.excerpt}</span>}
+            {citation.lastCheckedOn && <span className="source-meta">Last checked: {citation.lastCheckedOn}</span>}
+          </div>)}
+        </li>)}</ul>
+      </section>}
     </>;
   } else if (screen === "meal" && selectedRestaurant && selectedMeal) {
     const meal = selectedMeal;
@@ -449,7 +465,7 @@ export default function Home() {
 
 function RestaurantCard({ restaurant, onClick }: { restaurant: RestaurantResult; onClick: () => void }) {
   return <button className="restaurant-card" onClick={onClick}>
-    <span><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span></span>
+    <span><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}</span>
     <span className="chevron" aria-hidden="true">›</span>
   </button>;
 }

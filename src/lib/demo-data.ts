@@ -12,6 +12,7 @@ const sources: Source[] = fixture.sources.map((source) => ({
 export const sampleRestaurant: RestaurantResult = {
   id: fixture.restaurant.id,
   name: fixture.restaurant.name,
+  cuisineTypes: ["mexican"],
   cities: fixture.restaurant.cities,
   price: fixture.restaurant.priceRange,
   sources,
@@ -19,6 +20,7 @@ export const sampleRestaurant: RestaurantResult = {
     "Sample record only. No specific Utah Valley location or price has been verified.",
     "This menu has not been reviewed for your group's restrictions. Confirm ingredients and preparation with the restaurant.",
   ],
+  allergyNotes: [],
   people: [],
 };
 
