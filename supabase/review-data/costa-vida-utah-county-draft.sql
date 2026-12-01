@@ -387,6 +387,19 @@ where m.chain_id = 'costa-vida-sample'
 on conflict (menu_item_id, component_id, customization_group)
 do update set selection_mode = excluded.selection_mode, record_status = 'draft';
 
+-- Side Rice is the Cilantro Lime Rice component from the official allergen
+-- table. Its short menu description says only "rice", so the general text
+-- matcher above cannot safely establish this association on its own.
+insert into public.menu_item_components (
+  menu_item_id, component_id, chain_id, customization_group, selection_mode, record_status
+)
+values (
+  'cv-side-rice', 'cv-component-cilantro-lime-rice', 'costa-vida-sample',
+  'side_or_base', 'included', 'draft'
+)
+on conflict (menu_item_id, component_id, customization_group)
+do update set selection_mode = 'included', record_status = 'draft';
+
 insert into public.menu_item_components (
   menu_item_id, component_id, chain_id, customization_group, selection_mode, record_status
 )

@@ -1,7 +1,9 @@
--- Costa Vida catalog publication
+-- Costa Vida catalog publication without a human-review gate
+-- Edit history: 2026-11-30 16:21 America/Denver - publish sourced data as
+-- unreviewed and keep the original test fixtures unpublished.
 -- Edit history: 2026-11-29 14:41 America/Denver — publish reviewed Costa Vida
 -- drafts while leaving the original Burrito and Chips test fixtures unpublished.
--- Apply to the local Supabase database after reviewing this scope.
+-- Apply to the local Supabase database after the unreviewed-publication migration.
 
 begin;
 
@@ -46,7 +48,7 @@ where chain_id = 'costa-vida-sample'
   and record_status = 'draft';
 
 update public.menu_items
-set review_status = 'reviewed', record_status = 'published', updated_at = now()
+set review_status = 'unreviewed', record_status = 'published', updated_at = now()
 where chain_id = 'costa-vida-sample'
   and id not in ('costa-vida-burrito-example', 'costa-vida-tortilla-chips-example')
   and review_status = 'draft'
@@ -98,7 +100,7 @@ where e.record_status = 'draft'
   );
 
 update public.menu_facts
-set review_status = 'reviewed', record_status = 'published', updated_at = now()
+set review_status = 'unreviewed', record_status = 'published', updated_at = now()
 where chain_id = 'costa-vida-sample'
   and review_status = 'draft'
   and record_status = 'draft'

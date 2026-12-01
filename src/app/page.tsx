@@ -89,6 +89,43 @@ function restaurantPreview(restaurant: RestaurantResult, names: Record<string, P
   return previews;
 }
 
+function mergePartialRestaurants(groups: SearchResponse["partialGroups"]): RestaurantResult[] {
+  const byRestaurant = new Map<string, RestaurantResult>();
+  for (const group of groups) {
+    for (const restaurant of group.restaurants) {
+      const existing = byRestaurant.get(restaurant.id);
+      if (!existing) {
+        byRestaurant.set(restaurant.id, {
+          ...restaurant,
+          people: [...restaurant.people],
+        });
+        continue;
+      }
+
+      const peopleById = new Map<string, RestaurantResult["people"][number]>();
+      for (const person of existing.people) {
+        peopleById.set(person.personId, { ...person, meals: [...person.meals] });
+      }
+      for (const person of restaurant.people) {
+        const existingPerson = peopleById.get(person.personId);
+        if (!existingPerson) {
+          peopleById.set(person.personId, { ...person, meals: [...person.meals] });
+          continue;
+        }
+        const uniqueMeals = new Map([...existingPerson.meals, ...person.meals].map((meal) => [meal.id, meal] as const));
+        const rank = (meal: MealSuggestion) => meal.servingRole === "full_meal" ? 0 : meal.servingRole === "side" ? 1 : 2;
+        existingPerson.meals = [...uniqueMeals.values()].sort((left, right) => rank(left) - rank(right));
+      }
+
+      existing.people = [...peopleById.values()];
+      existing.sources = [...new Map([...existing.sources, ...restaurant.sources].map((source) => [source.id, source] as const)).values()];
+      existing.warnings = [...new Set([...existing.warnings, ...restaurant.warnings])];
+      existing.allergyNotes = [...new Map([...existing.allergyNotes, ...restaurant.allergyNotes].map((note) => [note.id, note] as const)).values()];
+    }
+  }
+  return [...byRestaurant.values()];
+}
+
 function ingredientDisclosureText(disclosure: IngredientDisclosure): string {
   switch (disclosure) {
     case "complete_ingredient_list":
@@ -157,6 +194,10 @@ function SeverityChoices({
 
 function isUnknownAllergenWarning(warning: string): boolean {
   return warning.startsWith("The allergen status for this menu item is not confirmed");
+}
+
+function isUnreviewedCatalogWarning(warning: string): boolean {
+  return warning.includes("has not been independently checked");
 }
 
 function SourceLinks({
@@ -583,7 +624,7 @@ export default function Home() {
   }));
   const unfilteredResultRestaurants = liveResponse
     ? liveResponse.outcome === "full"
-      ? liveResponse.matches
+      ? [...liveResponse.matches, ...liveResponse.partialGroups.flatMap((group) => group.restaurants)]
       : liveResponse.outcome === "partial"
         ? liveResponse.partialGroups.flatMap((group) => group.restaurants)
         : []
@@ -596,18 +637,19 @@ export default function Home() {
     .sort((a, b) => a.localeCompare(b));
   const filteredLiveMatches = (liveResponse?.outcome === "full" ? liveResponse.matches : [])
     .filter((restaurant) => categoryMatches(restaurant, appliedCategories));
-  const filteredLivePartialGroups = (liveResponse?.outcome === "partial" ? liveResponse.partialGroups : [])
+  const filteredLivePartialGroups = (liveResponse && (liveResponse.outcome === "partial" || liveResponse.outcome === "full") ? liveResponse.partialGroups : [])
     .map((group) => ({ ...group, restaurants: group.restaurants.filter((restaurant) => categoryMatches(restaurant, appliedCategories)) }))
     .filter((group) => group.restaurants.length > 0)
     .sort((a, b) => b.personIds.length - a.personIds.length);
+  const filteredLivePartialRestaurants = mergePartialRestaurants(filteredLivePartialGroups);
   const filteredDemoPartialGroups = demoPartialGroups
     .map((group) => ({ ...group, restaurants: group.restaurants.filter((restaurant) => categoryMatches(restaurant, appliedCategories)) }))
     .filter((group) => group.restaurants.length > 0);
   const filterResultsEmpty = appliedCategories.length > 0 && (
     liveResponse?.outcome === "full"
-      ? filteredLiveMatches.length === 0
+      ? filteredLiveMatches.length === 0 && filteredLivePartialRestaurants.length === 0
       : liveResponse?.outcome === "partial"
-        ? filteredLivePartialGroups.length === 0
+        ? filteredLivePartialRestaurants.length === 0
         : !liveResponse && resultMode !== "none"
           ? resultMode === "partial" ? filteredDemoPartialGroups.length === 0 : !categoryMatches(sampleRestaurant, appliedCategories)
           : false
@@ -782,14 +824,29 @@ export default function Home() {
           <h1>No matches</h1><p className="lead">Edit your group and try again.</p>
           <button className="button button-primary" onClick={() => setScreen("group")}>Edit group</button>
         </> : liveResponse.outcome === "partial" ? <>
-          <div className="results-heading"><h1>No matches for everyone</h1>{filterControls}</div>
-          {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : filteredLivePartialGroups.map((group, groupIndex) => <section className="partial-section" key={`${group.personIds.join("-")}-${groupIndex}`}>
-            <h2>{group.personIds.map((id) => personByRequestId[id]?.name).filter(Boolean).join(" & ")}</h2>
-            <div className="restaurant-list">{group.restaurants.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} personNames={personByRequestId} onlyPeopleIds={group.personIds} onClick={() => openLiveRestaurant(restaurant)} />)}</div>
-          </section>)}
+          <div className="results-heading"><h1>Options that do not cover everyone in the group</h1>{filterControls}</div>
+          <p className="lead">These restaurants have menu suggestions for some group members, but not everyone.</p>
+          {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : <div className="restaurant-list">{filteredLivePartialRestaurants.map((restaurant) => {
+            const covered = restaurant.people.length;
+            const total = people.length;
+            const coverageLabel = covered === total
+              ? `Menu suggestions for all ${total} people in your group`
+              : `Menu suggestions for ${covered} of ${total} people in your group`;
+            return <RestaurantCard key={restaurant.id} restaurant={restaurant} personNames={personByRequestId} coverageLabel={coverageLabel} onClick={() => openLiveRestaurant(restaurant)} />;
+          })}</div>}
         </> : <>
           <div className="results-heading"><h1>Best matches</h1>{filterControls}</div>
           {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : <div className="restaurant-list">{filteredLiveMatches.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} personNames={personByRequestId} onClick={() => openLiveRestaurant(restaurant)} />)}</div>}
+          {filteredLivePartialRestaurants.length > 0 && <section className="partial-section">
+            <h2>Options that do not cover everyone in the group</h2>
+            <p className="lead">These restaurants have menu suggestions for some group members, but not everyone.</p>
+            <div className="restaurant-list">{filteredLivePartialRestaurants.map((restaurant) => {
+              const covered = restaurant.people.length;
+              const total = people.length;
+              const coverageLabel = `Menu suggestions for ${covered} of ${total} people in your group`;
+              return <RestaurantCard key={restaurant.id} restaurant={restaurant} personNames={personByRequestId} coverageLabel={coverageLabel} onClick={() => openLiveRestaurant(restaurant)} />;
+            })}</div>
+          </section>}
         </>}
       </>;
     } else content = <>
@@ -839,6 +896,7 @@ export default function Home() {
               <span className="meal-card-name">{meal.name}</span>
               <span className={`meal-status status-${meal.matchStatus}`}>{meal.matchStatus === "as_listed" ? "As listed" : meal.matchStatus === "modification" ? "Modification" : "Uncertain"}</span>
               {meal.warnings.some(isUnknownAllergenWarning) && <span className="meal-card-warning">Allergen status not confirmed</span>}
+              {meal.warnings.some(isUnreviewedCatalogWarning) && <span className="meal-card-warning">Information not independently checked</span>}
               <span className="meal-role">{meal.servingRole.replace("_", " ")}</span>
             </button>)}
           </div> : <p className="muted">No menu suggestions for this person.</p>}
@@ -873,8 +931,8 @@ export default function Home() {
         ...("allergenFacts" in meal ? meal.allergenFacts.map((fact) => `${fact.allergen}: ${fact.status}. ${fact.sourceObservation}`) : []),
       ]
       : meal.warnings;
-    const prominentWarnings = mealWarnings.filter(isUnknownAllergenWarning);
-    const otherWarnings = mealWarnings.filter((warning) => !isUnknownAllergenWarning(warning));
+    const prominentWarnings = mealWarnings.filter((warning) => isUnknownAllergenWarning(warning) || isUnreviewedCatalogWarning(warning));
+    const otherWarnings = mealWarnings.filter((warning) => !isUnknownAllergenWarning(warning) && !isUnreviewedCatalogWarning(warning));
     const personEntry = isSampleMeal ? undefined : selectedRestaurant.people.find((entry) => entry.meals.some((item) => item.id === meal.id));
     const personName = personEntry ? personByRequestId[personEntry.personId]?.name : undefined;
     const ingredientDisclosure: IngredientDisclosure = meal.ingredientDisclosure as IngredientDisclosure;
@@ -882,8 +940,8 @@ export default function Home() {
       <button className="back-link" onClick={() => setScreen("restaurant")}><span aria-hidden="true">←</span> Back to {selectedRestaurant.name}</button>
       {isSampleMeal && <div className="prototype-note"><strong>Sample item only.</strong> It has not been assessed against your group's needs.</div>}
       <h1>{meal.name}</h1>
-      {prominentWarnings.length > 0 && <section className="detail-section allergy-warning-priority" aria-label="Important allergy warning">
-        <h2>Allergen information to confirm</h2>
+      {prominentWarnings.length > 0 && <section className="detail-section allergy-warning-priority" aria-label="Important allergy information">
+        <h2>Important allergy information</h2>
         <ul className="warning-list">{prominentWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
       </section>}
       <p className="meal-detail-person">{selectedRestaurant.name}{personName ? ` · for ${personName}` : ""}</p>
@@ -992,18 +1050,20 @@ function RestaurantCard({
   restaurant,
   personNames = {},
   onlyPeopleIds,
+  coverageLabel,
   samplePreviews = false,
   onClick,
 }: {
   restaurant: RestaurantResult;
   personNames?: Record<string, Person>;
   onlyPeopleIds?: string[];
+  coverageLabel?: string;
   samplePreviews?: boolean;
   onClick: () => void;
 }) {
   const previews = restaurantPreview(restaurant, personNames, onlyPeopleIds);
   return <button className="restaurant-card" onClick={onClick}>
-    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
+    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{coverageLabel && <span className="restaurant-meta">{coverageLabel}</span>}{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
       {previews.length > 0 && <span className="restaurant-previews" aria-label="Suggested menu previews">
         {previews.map(({ meal, personName }) => <span className="restaurant-preview" key={`${personName}-${meal.id}`}><span className="preview-meal-name">{meal.name}</span><span className="preview-person">For {personName}</span></span>)}
       </span>}

@@ -163,8 +163,8 @@ input::placeholder { color: #909a94; }
 .meal-section { margin: 22px 0; }
 .meal-section h2, .detail-section h2 { margin: 0 0 10px; font-size: 15px; }
 .for-person { color: var(--muted); font-weight: 500; }
-.meal-row { display: flex; gap: 10px; overflow-x: auto; padding: 2px 1px 8px; scroll-snap-type: x mandatory; }
-.meal-card { min-width: 145px; min-height: 88px; flex: 0 0 145px; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; padding: 12px; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); background: white; text-align: left; scroll-snap-align: start; }
+.meal-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 10px; padding: 2px 1px 8px; }
+.meal-card { min-width: 0; min-height: 88px; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; padding: 12px; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); background: white; text-align: left; }
 .meal-card-name { font-weight: 700; }
 .meal-role { color: var(--muted); font-size: 12px; text-transform: capitalize; }
 .meal-status { color: var(--green); font-size: 11px; font-weight: 700; }

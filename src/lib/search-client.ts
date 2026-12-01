@@ -51,7 +51,7 @@ function isSearchResponse(value: unknown): value is SearchResponse {
       && Array.isArray(group.restaurants)
       && group.restaurants.every(isRestaurantResult))) return false;
 
-  if (response.outcome === "full") return response.matches.length > 0 && response.partialGroups.length === 0;
+  if (response.outcome === "full") return response.matches.length > 0;
   if (response.outcome === "partial") return response.matches.length === 0 && response.partialGroups.length > 0;
   return response.matches.length === 0 && response.partialGroups.length === 0;
 }

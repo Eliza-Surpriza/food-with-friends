@@ -8,13 +8,13 @@ This document plans the deployment and service boundaries. It does not implement
 
 ## Problem and goals
 
-GitHub Pages can serve the public static site but cannot run a protected server endpoint. Runtime AI must therefore run in a separate backend so provider credentials are not exposed in browser files. The service must use the reviewed catalog, preserve allergy uncertainty and evidence, and distinguish service failures from a successful search with no matches.
+GitHub Pages can serve the public static site but cannot run a protected server endpoint. Runtime AI must therefore run in a separate backend so provider credentials are not exposed in browser files. The service must use the published catalog, preserve allergy uncertainty and evidence, and distinguish service failures from a successful search with no matches.
 
 Goals:
 
 - Make the site available to visitors through a browser on mobile and desktop.
 - Retain server-side AI search while using GitHub Pages for static hosting.
-- Keep the reviewed catalog and search-time backend in Supabase.
+- Keep the published catalog and search-time backend in Supabase.
 - Keep group restrictions temporary and AI credentials server-side.
 - Bound public use and monthly AI spending, and provide clear failure behavior.
 - Keep recommendations, modification suggestions, full-meal priority, side fallback labels, and source citations consistent with `project_specs.md` and [`search-api-contract.md`](../shared/search-api-contract.md).
@@ -23,7 +23,7 @@ Goals:
 
 - **Organizer:** Uses the public site without an account, enters a group's restrictions for a search, and receives restaurant recommendations. The group is not persisted as a profile.
 - **Public visitor:** Can load the static site and invoke the public search service. Requests are untrusted and must be validated and rate-limited.
-- **Maintainer:** Curates and reviews restaurant/menu records in Supabase through an internal process. The specific access mechanism and roles are not yet decided.
+- **Maintainer:** Curates and publishes source-backed restaurant/menu records in Supabase through an internal process. A human review gate is not required in this version; record independent-review status for user context. The access mechanism and roles are not yet decided.
 - **AI provider:** Receives only the group restriction information and catalog evidence needed for the current search. Provider, retention settings, and exact payload minimization need confirmation.
 
 The browser must not receive database service credentials or AI provider keys. Any public Supabase key is not a secret and must only have the minimum privileges required; search should access catalog data through the Edge Function rather than granting browser clients broad catalog write access.
@@ -52,8 +52,8 @@ The browser must not receive database service credentials or AI provider keys. A
 
 1. GitHub Actions builds the Next.js app in static-export mode and publishes the generated static files to GitHub Pages.
 2. The deployed browser sends the search request to the Supabase Edge Function URL, replacing the relative `POST /api/search` URL. The JSON request includes only each person's opaque per-search ID and restrictions; names remain in temporary frontend state. The response refers to people by ID so the frontend can map results to local names. The request and response semantics are documented in [`search-api-contract.md`](../shared/search-api-contract.md).
-3. The function validates the request, loads only relevant reviewed catalog evidence, calls the AI provider using a server-side secret, validates the result, and returns recommendations.
-4. The response may cite only sources/evidence present in the reviewed catalog. Invalid or invented citations must be rejected or omitted with an appropriate uncertainty/error result.
+3. The function validates the request, loads relevant published catalog evidence whether independently checked or not, calls the AI provider using a server-side secret, validates the result, and returns recommendations with uncertainty warnings.
+4. The response may cite only sources/evidence present in the published catalog. Invalid or invented citations must be rejected or omitted with an appropriate uncertainty/error result.
 5. The function does not persist group restrictions or create user accounts. Logs and provider requests must avoid retaining unnecessary identifying or dietary information.
 
 ### Public endpoint controls
@@ -69,7 +69,7 @@ The browser must not receive database service credentials or AI provider keys. A
 
 ### Security and privacy safeguards
 
-Treat the GitHub Pages site, every browser request, the reviewed catalog content, and every AI response as untrusted or publicly observable unless a specific control says otherwise. Use multiple safeguards so one missed check does not expose credentials, allow catalog edits, or create unsupported allergy claims.
+Treat the GitHub Pages site, every browser request, the published catalog content, and every AI response as untrusted or publicly observable unless a specific control says otherwise. Use multiple safeguards so one missed check does not expose credentials, allow catalog edits, or create unsupported allergy claims.
 
 #### Public site and build pipeline
 
@@ -84,9 +84,9 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 - The search function is intentionally callable without visitor sign-in. Treat it as a public API even if the browser includes the project's public/publishable key. That key identifies the project; it is not proof that the caller is the deployed website.
 - Use CORS to allow only the published site origin and approved development origins. Reject disallowed browser origins and handle preflight requests deliberately, but do not treat CORS as authorization: scripts and non-browser clients can call the endpoint directly.
 - Validate every request on the server against the agreed schema before querying the database or invoking AI. Reject malformed JSON, unknown or invalid restriction types, severity values outside the product's defined range, duplicate or missing participant identifiers, excessive participant counts/body sizes, and overlong custom text. Set explicit limits before implementation; do not forward arbitrary browser fields to the model.
-- Do not accept user-supplied URLs or arbitrary database identifiers as instructions for what to fetch. Search reads only reviewed catalog records. Use parameterized database access or Supabase query builders; avoid constructing SQL from request text.
-- Keep catalog access read-only for public search. Enable RLS and least-privilege grants on exposed tables, schemas, views, and functions. Prefer an Edge Function database identity limited to the reads it needs. If a privileged Supabase secret is required, use it only inside the function, restrict its use to this service, and account for the fact that service-role/secret credentials bypass RLS. Do not grant browser clients insert, update, or delete access to the reviewed catalog.
-- Keep maintainer writes separate from public search. Require maintainer authentication and authorization for catalog changes, record who approved a change and its sources, and review changes before they become searchable. The authentication mechanism and audit retention remain to be decided.
+- Do not accept user-supplied URLs or arbitrary database identifiers as instructions for what to fetch. Search reads only published catalog records, including records that have not been independently checked. Use parameterized database access or Supabase query builders; avoid constructing SQL from request text.
+- Keep catalog access read-only for public search. Enable RLS and least-privilege grants on exposed tables, schemas, views, and functions. Prefer an Edge Function database identity limited to the reads it needs. If a privileged Supabase secret is required, use it only inside the function, restrict its use to this service, and account for the fact that service-role/secret credentials bypass RLS. Do not grant browser clients insert, update, or delete access to the published catalog.
+- Keep catalog writes separate from public search. Require authentication and authorization for catalog changes and record their sources and check dates. Human approval is not required before this version makes published data searchable; keep independent-review status visible so the frontend can warn users.
 - Apply server-side rate limits and request-size/compute limits. Because there are no user accounts, choose a privacy-conscious abuse-control key and short retention period. A publishable key or Origin header alone must not be used as a reliable caller identity.
 - Enforce the $5/month application AI budget before dispatching model requests. Reserve estimated cost atomically so simultaneous calls cannot all pass against the same remaining balance; reconcile with actual usage afterward. Fail closed when usage accounting is unavailable or the budget is reached. Keep a safety margin because provider-side spend controls can lag, and never automatically recharge.
 - Set bounded function/model timeouts, input and output token ceilings, and a response size ceiling. Cancel or stop work after the request deadline where supported. Return throttling or temporary-unavailable errors without disclosing internal prompts, credentials, database details, or provider diagnostics.
@@ -96,11 +96,11 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 - Treat restaurant web text and stored source excerpts as data, not instructions. Curators review sources before publication; the runtime search does not browse arbitrary URLs or follow instructions found inside menu content. Do not give the recommendation model tools or privileges that can modify the catalog or access unrelated systems.
 - Keep names/nicknames in temporary frontend state and do not include them in the request to the function. Use opaque per-search IDs to associate restrictions with people and map response IDs back to local names. Minimize model input to those IDs, restriction labels/severity, and catalog facts needed to compare candidates. Do not send names, contact details, precise location, or other identifying information unless a future approved feature requires it. Do not persist group restrictions as profiles.
 - Do not log raw request bodies, participant names, full prompts, or full model responses by default. Prefer aggregate counts, response codes, latency, token/cost totals, and validation outcomes. Define any short-lived abuse metadata, provider retention, operational log retention, and deletion behavior before launch.
-- Require structured model output and validate it against the response schema and the catalog. Verify every cited source/evidence ID exists and belongs to the returned restaurant/menu item; validate that direct URLs are exactly the reviewed catalog URLs; reject unsupported ingredient, allergen, modification, preparation, price, and serving-role claims. Do not rely on prompt instructions alone for these constraints.
-- Require AI selections to reference reviewed catalog item IDs. After validating an ID, resolve the returned food `name` from that catalog record; never trust a model-generated name. Preserve the exact restaurant-sourced wording without suffixes or rewrites such as “Full Meal,” “Side,” or “configurable menu item”; keep serving role and customization in their separate fields and the description.
-- Build the API `description` with an explicit plain-language serving-role sentence from the reviewed `servingRole` and `servingRoleBasis`: identify a full meal, state that a side is not a full meal, or say the role is unclear. The frontend can display that description without deriving the role itself.
-- Validate ingredient disclosure against catalog evidence. The response must distinguish a definitive ingredient list for the exact item/configuration, ingredients mentioned only in a menu description, a reviewed source that does not state ingredients, and insufficient/conflicting evidence. Generate the corresponding user-facing label from this validated status; do not let the model claim a complete list from description text or label missing catalog evidence as source silence.
-- Apply deterministic post-validation for hard product rules: known ingredient conflicts cannot be called suitable as listed; unknown and conflicting facts remain uncertain; cross-contact severity cannot be satisfied by removing an ingredient alone; room-level warnings remain visible; and side fallback is used only when no suitable full meal is available for that person at that restaurant and is labeled as a side. AI selection does not make food safe or guarantee an outcome.
+- Require structured model output and validate it against the response schema and the catalog. Verify every cited source/evidence ID exists and belongs to the returned restaurant/menu item; validate that direct URLs are exactly the published catalog URLs; reject unsupported ingredient, allergen, modification, preparation, price, and serving-role claims. Do not rely on prompt instructions alone for these constraints.
+- Allow AI selections from all published catalog item IDs, including unreviewed records, and mark suggestions based on unreviewed or unknown facts uncertain with a prominent warning. After validating an ID, resolve the returned food `name` from that catalog record; never trust a model-generated name. Preserve the exact restaurant-sourced wording without suffixes or rewrites such as “Full Meal,” “Side,” or “configurable menu item”; keep serving role and customization in their separate fields and the description.
+- Build the API `description` with an explicit plain-language serving-role sentence from the catalog `servingRole` and `servingRoleBasis`: identify a full meal, state that a side is not a full meal, or say the role is unclear. The frontend can display that description without deriving the role itself.
+- Validate ingredient disclosure against catalog evidence. The response must distinguish a definitive ingredient list for the exact item/configuration, ingredients mentioned only in a menu description, a source that does not state ingredients, and insufficient/conflicting evidence. Generate the corresponding user-facing label from this validated status; do not let the model claim a complete list from description text or label missing catalog evidence as source silence.
+- Apply deterministic post-validation for hard product rules: omit known ingredient conflicts for severity 2 or higher; unknown and conflicting facts remain uncertain; cross-contact severity cannot be satisfied by removing an ingredient alone; room-level warnings remain visible; and rank full meals before sides. Target at least three suitable options per person when available, using sides after full meals to fill a short list and clearly labeling every side. AI selection does not make food safe or guarantee an outcome.
 - Render model and catalog text as ordinary escaped text, not executable HTML. Avoid unsafe HTML injection APIs. Validate citation links as HTTPS links to the catalog's stored source URLs; use safe external-link behavior. Never execute model output, use it as code, or let it choose an unvalidated redirect target.
 - Keep search failures distinct from successful no-match results. Do not expose raw stack traces or model prompts to users. Tell users to confirm ingredients and preparation practices with the restaurant; retain source freshness and uncertainty warnings.
 
@@ -113,14 +113,14 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 
 ### Catalog and recommendations
 
-- Supabase stores reviewed restaurant, menu, source, allergen/ingredient, evidence, freshness, review-state, and uncertainty information. Do not return a confidence level to users; expose the source and evidence details they need to assess information themselves. The exact schema remains to be agreed with the menu catalog plan and search contract.
+- Supabase stores published restaurant, menu, source, allergen/ingredient, evidence, freshness, review-state, and uncertainty information. Do not return a confidence level to users; expose the source and evidence details they need to assess information themselves. The exact schema remains to be agreed with the menu catalog plan and search contract.
 - The AI selects and ranks menu items for the full group from relevant catalog facts. It may suggest evidence-supported modifications and labels each suggestion as a full meal, side, or unknown.
-- Prefer suitable full meals. A side may be used only as a fallback for a person with no suitable full meal at that restaurant and must be labeled as a side.
+- Return at least three distinct suitable options per person when available, up to four. Rank suitable full meals before sides; when fewer than three suitable full meals are available, sides may fill the remaining options. If no suitable full meal is available, return suitable sides and label each as a side.
 - When a visitor opens a meal, its detail description must clearly state its serving role: full meal, side dish (including that it is not a full meal), or unclear based on the menu. Use the evidence basis for that description.
 - Preserve the restaurant's exact menu item name in the catalog, response, result card, and detail title. Do not append the serving role or configuration qualifier to the title; state those details in the description and their separate fields.
 - Preserve room-level warnings, cross-contact uncertainty, known conflicts, and the severity behavior defined in `project_specs.md`.
-- Missing or conflicting information remains unknown. Do not describe a restaurant or dish as guaranteed allergen-free.
-- Ingredient details identify their evidence basis: a definitive source ingredient list, ingredient mentions from a menu description (which may be incomplete), ingredients not stated by reviewed sources, or unknown where evidence is insufficient/conflicting. The search function validates the status and supporting evidence; the frontend displays matching plain-language copy.
+- Missing or conflicting information remains unknown. When a definitive complete ingredient list covers the exact menu item/configuration, the response may say that a named allergen is not listed in that list and that it may be an option based on ingredients; retain uncertainty and explain that preparation and cross-contact are not established. Do not describe a restaurant or dish as guaranteed allergen-free.
+- Ingredient details identify their evidence basis: a definitive source ingredient list, ingredient mentions from a menu description (which may be incomplete), ingredients not stated by sources, or unknown where evidence is insufficient/conflicting. The search function validates the status and supporting evidence; the frontend displays matching plain-language copy.
 - Provide direct menu and allergen-guide links when those sources are present. Make the absence of a guide explicit when applicable.
 
 ### Availability and cost assumptions
@@ -135,7 +135,7 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 1. **Visitor opens the site:** The browser downloads the static website from GitHub Pages. No install or sign-in is required.
 2. **Organizer searches:** The frontend sends opaque per-search person IDs and restrictions, without names, to the configured Supabase function. The function validates input, retrieves catalog evidence, invokes AI, validates catalog-backed citations and product constraints, and returns results keyed by person ID. The frontend maps those IDs to locally held names and presents loading, success, no-match, or error states distinctly.
 3. **Search cannot run:** A paused project, exhausted budget, request limit, network issue, provider error, timeout, or invalid model response returns an error. The organizer sees **“There was an error. Please try again later.”**; the response is not represented as zero matches.
-4. **Maintainer updates catalog:** An authorized maintainer reviews source-backed records and publishes reviewed changes to Supabase. The public function reads the reviewed catalog; it does not scrape arbitrary restaurant pages during user search.
+4. **Maintainer updates catalog:** An authorized maintainer reviews source-backed records and publishes reviewed changes to Supabase. The public function reads the published catalog; it does not scrape arbitrary restaurant pages during user search.
 5. **Team publishes a site update:** A reviewed code change triggers the static build and GitHub Pages deployment. The frontend's function URL and allowed origins must match the selected environments.
 
 ## States and edge cases
@@ -172,14 +172,14 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 - A published GitHub Pages URL can be opened in phone and desktop browsers without an app install or sign-in.
 - Search requests go to the Supabase Edge Function, not a nonexistent static Next.js route.
 - No AI key or database service-role key appears in browser assets, repository files, or public build configuration.
-- Public search cannot insert, update, or delete reviewed catalog data; database grants, RLS, views, and function permissions are reviewed for least privilege.
+- Public search cannot insert, update, or delete published catalog data; database grants, RLS, views, and function permissions are reviewed for least privilege.
 - Search request size and structure, participant count, custom text, time, model tokens, and monthly spend are bounded server-side; concurrent usage cannot bypass the application budget guard.
 - Group names and raw restriction payloads are not written to routine logs or persisted as user profiles; provider and log retention settings are documented.
 - AI/source content is rendered as text, citations resolve to reviewed HTTPS source URLs, and no unvalidated model field can execute code or redirect users.
 - A failed validation, missing evidence, or unavailable budget/accounting check cannot produce a confident recommendation or a false no-match result.
-- Function responses cite only reviewed catalog source/evidence records and preserve the required allergy warnings, modification rules, group coverage, full-meal preference, and labeled side fallback.
-- Meal ingredient displays distinguish a definitive ingredient list from ingredients mentioned in a menu description, tell users when reviewed sources do not state ingredients, and preserve unknown when evidence is incomplete or conflicting.
-- Returned food names match the reviewed source names exactly; serving-role and configuration labels appear in their separate fields and description, not in the food title.
+- Function responses cite only published catalog source/evidence records and preserve the required allergy warnings, modification rules, group coverage, full-meal preference, and labeled side fallback.
+- Meal ingredient displays distinguish a definitive ingredient list from ingredients mentioned in a menu description, tell users when sources do not state ingredients, and preserve unknown when evidence is incomplete or conflicting.
+- Returned food names match the published catalog names exactly; serving-role and configuration labels appear in their separate fields and description, not in the food title.
 - Invalid requests, disallowed browser origins, throttling, provider failures, exhausted budget, and backend pause produce clear errors and never a false no-match result.
 - Group restrictions are not persisted as profiles; logging and provider retention follow the agreed minimization policy.
 - Search requests and AI prompts do not contain participant names; the frontend can still identify result owners by mapping response IDs to local names.
@@ -192,7 +192,7 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 **Decisions in this plan:**
 
 - GitHub Pages hosts static Next.js output.
-- Supabase Postgres stores the reviewed catalog; a Supabase Edge Function provides search-time server execution.
+- Supabase Postgres stores the published catalog; a Supabase Edge Function provides search-time server execution.
 - Runtime AI uses a server-side provider key, with a $5/month planned usage budget and automatic recharge disabled.
 - Search is public and does not require visitor sign-in; restrictions are temporary.
 - AI recommendations are catalog-backed, with deterministic validation for schema, citations, and product constraints.
@@ -204,7 +204,7 @@ Treat the GitHub Pages site, every browser request, the reviewed catalog content
 - Confirm the repository's GitHub Pages base path, final published origin, and any future custom domain.
 - Decide development/staging origins and which origins may call the function.
 - Agree with the frontend owner on the deployed function URL configuration and public client settings.
-- Define the reviewed catalog schema and access policies with the menu catalog plan.
+- Define the published catalog schema and access policies with the menu catalog plan.
 - OpenAI API is selected. Choose the exact model, structured-output method, timeout, and maximum per-request input/output budget.
 - Define request-size/participant limits, throttling policy, abuse controls, and the exact monthly usage accounting/reservation behavior under concurrent requests.
 - Define maintainer authentication, catalog write permissions, secret rotation, and incident ownership.
@@ -260,3 +260,6 @@ Exact alert thresholds and who receives alerts are TBD. Logs should not include 
 | 2026-11-18 19:39 America/Denver | Required names to resolve from validated catalog IDs and backend descriptions to carry explicit serving-role wording. |
 | 2026-11-18 20:04 America/Denver | Removed confidence levels from user-facing data and required source/evidence details to support user judgment. |
 | 2026-11-18 20:07 America/Denver | Selected OpenAI API and documented API-key setup as a Supabase-only secret with additional model and budget configuration. |
+| 2026-11-30 14:50 America/Denver | Updated recommendation planning for three options when available, full-meal-first ordering, and exclusion of known allergen conflicts. |
+| 2026-11-30 16:32 America/Denver | Removed the human-review gate for published catalog data; preserve independent-review status and show prominent uncertainty warnings. |
+| 2026-11-30 21:10 America/Denver | Added a constrained “not listed in the complete ingredient list” response for exact-item lists, while preserving uncertainty about preparation and cross-contact. |
