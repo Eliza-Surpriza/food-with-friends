@@ -242,12 +242,8 @@ function SeverityChoices({
   );
 }
 
-function isUnknownAllergenWarning(warning: string): boolean {
-  return warning.startsWith("The allergen status for this menu item is not confirmed");
-}
-
-function isUnreviewedCatalogWarning(warning: string): boolean {
-  return warning.includes("has not been independently checked");
+function requiresRemovalOrSubstitution(change: string): boolean {
+  return /\b(without|remove|removed|omit|omitted|hold|substitute|substitution|swap|replace|replacement|instead of)\b/i.test(change);
 }
 
 function SourceLinks({
@@ -1246,9 +1242,10 @@ export default function Home() {
           {entry.meals.length ? <div className="meal-row" aria-label={`Meal ideas for ${person?.name ?? "group member"}`}>
             {entry.meals.map((meal) => <button className="meal-card" key={meal.id} onClick={() => { setSelectedMeal(meal); navigateToScreen("meal"); }}>
               <span className="meal-card-name">{meal.name}</span>
-              <span className={`meal-status status-${meal.matchStatus}`}>{meal.matchStatus === "as_listed" ? "As listed" : meal.matchStatus === "modification" ? "Modification" : "Uncertain"}</span>
-              {meal.warnings.some(isUnknownAllergenWarning) && <span className="meal-card-warning">Allergen status not confirmed</span>}
-              {meal.warnings.some(isUnreviewedCatalogWarning) && <span className="meal-card-warning">Information not independently checked</span>}
+              {meal.modification && <>
+                {requiresRemovalOrSubstitution(meal.modification) && <span className="meal-status status-uncertain">Uncertain</span>}
+                <span className="meal-card-warning">Order change: {meal.modification}</span>
+              </>}
               <span className="meal-role">{meal.servingRole.replace("_", " ")}</span>
             </button>)}
           </div> : <p className="muted">No menu suggestions for this person.</p>}
@@ -1283,8 +1280,7 @@ export default function Home() {
         ...("allergenFacts" in meal ? meal.allergenFacts.map((fact) => `${fact.allergen}: ${fact.status}. ${fact.sourceObservation}`) : []),
       ]
       : meal.warnings;
-    const prominentWarnings = mealWarnings.filter((warning) => isUnknownAllergenWarning(warning) || isUnreviewedCatalogWarning(warning));
-    const otherWarnings = mealWarnings.filter((warning) => !isUnknownAllergenWarning(warning) && !isUnreviewedCatalogWarning(warning));
+    const otherWarnings = mealWarnings;
     const personEntry = isSampleMeal ? undefined : selectedRestaurant.people.find((entry) => entry.meals.some((item) => item.id === meal.id));
     const personName = personEntry ? personByRequestId[personEntry.personId]?.name : undefined;
     const ingredientDisclosure: IngredientDisclosure = meal.ingredientDisclosure as IngredientDisclosure;
@@ -1292,16 +1288,14 @@ export default function Home() {
       <button className="back-link" onClick={() => navigateToScreen("restaurant")}><span aria-hidden="true">←</span> Back to {selectedRestaurant.name}</button>
       {isSampleMeal && <div className="prototype-note"><strong>Sample item only.</strong> It has not been assessed against your group's needs.</div>}
       <h1>{meal.name}</h1>
-      {prominentWarnings.length > 0 && <section className="detail-section allergy-warning-priority" aria-label="Important allergy information">
-        <h2>Important allergy information</h2>
-        <ul className="warning-list">{prominentWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
-      </section>}
       <p className="meal-detail-person">{selectedRestaurant.name}{personName ? ` · for ${personName}` : ""}</p>
       {!isSampleMeal && meal.imageUrl && <img className="meal-image" src={meal.imageUrl} alt={meal.name} />}
       <section className="detail-section"><h2>Description</h2><p>{meal.description}</p></section>
       {!isSampleMeal && <section className="detail-section"><h2>Match details</h2>
-        <p>{meal.matchStatus === "as_listed" ? "Suggested as listed" : meal.matchStatus === "modification" ? "May work with a modification" : "Uncertain — check with the restaurant"}</p>
-        {meal.modification && <p><strong>Ask the restaurant:</strong> {meal.modification}</p>}
+        {meal.modification && <>
+          {requiresRemovalOrSubstitution(meal.modification) && <p>Uncertain — this suggestion requires a removal or substitution.</p>}
+          <p><strong>Ask the restaurant:</strong> {meal.modification}</p>
+        </>}
         {meal.components && meal.components.length > 0 && <>
           <h3>Selected menu choices</h3>
           <ul>{meal.components.map((component) => <li key={component.id}>
