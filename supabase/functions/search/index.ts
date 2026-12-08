@@ -45,6 +45,10 @@ const MAX_MODEL_CATALOG_CHARS = 350_000;
 const OPENAI_TIMEOUT_MS = 90_000;
 const MAX_OUTPUT_TOKENS = 16_000;
 
+// This is a per-isolate indicator, not a platform-provided cold-start metric.
+// It lets logs distinguish the first search handled by this function worker.
+let hasHandledSearchInWorker = false;
+
 interface CatalogChain {
   id: string;
   name: string;
@@ -155,6 +159,18 @@ interface ReadyCatalog {
   sourcesByChain: Map<string, CatalogSource[]>;
   restaurantFactsByChain: Map<string, ReadyFact[]>;
   itemsById: Map<string, ReadyItem>;
+}
+
+interface LoadedCatalog {
+  catalog: ReadyCatalog;
+  readMs: number;
+  assemblyMs: number;
+}
+
+interface AiSearchResult {
+  selection: AiSearchSelection;
+  parseMs: number;
+  outputChars: number;
 }
 
 interface AiIngredientClaim {
@@ -329,8 +345,9 @@ function responseMessage(error: string, status = 503): Response {
   return errorResponse(error, "Search is temporarily unavailable. Please try again later.", status);
 }
 
-async function loadCatalog(supabase: any): Promise<ReadyCatalog> {
-  const [chainsResult, locationsResult, sourcesResult, componentsResult, itemComponentsResult, factsResult, evidenceResult, linksResult, itemLocationsResult] = await Promise.all([
+async function loadCatalog(supabase: any): Promise<LoadedCatalog> {
+  const readStartedAt = performance.now();
+  const [chainsResult, locationsResult, sourcesResult, componentsResult, itemComponentsResult, factsResult, evidenceResult, linksResult, itemLocationsResult, menuItems] = await Promise.all([
     supabase.from("restaurant_chains").select("id,name,cuisine_types,record_status").eq("record_status", "published").limit(500),
     supabase.from("restaurant_locations").select("id,chain_id,city,location_name,record_status").eq("record_status", "published").limit(1000),
     supabase.from("catalog_sources").select("id,chain_id,url,source_type,publisher,title,last_checked_on,source_status,record_status").eq("record_status", "published").limit(1000),
@@ -340,13 +357,15 @@ async function loadCatalog(supabase: any): Promise<ReadyCatalog> {
     supabase.from("catalog_evidence").select("id,source_id,excerpt,source_location,excerpt_unavailable,record_status").eq("record_status", "published").limit(3000),
     supabase.from("menu_fact_evidence").select("fact_id,evidence_id").limit(6000),
     supabase.from("menu_item_locations").select("menu_item_id,location_id,availability_status,record_status").eq("record_status", "published").limit(3000),
+    loadPublishedMenuItems(supabase),
   ]);
+  const readMs = performance.now() - readStartedAt;
 
   for (const result of [chainsResult, locationsResult, sourcesResult, componentsResult, itemComponentsResult, factsResult, evidenceResult, linksResult, itemLocationsResult]) {
     if (result.error) throw new Error("catalog_read_failed");
   }
 
-  const menuItems = await loadPublishedMenuItems(supabase);
+  const assemblyStartedAt = performance.now();
 
   const chains = new Map<string, CatalogChain>((chainsResult.data ?? []).map((row: CatalogChain) => [row.id, row] as const));
   const locations = (locationsResult.data ?? []).filter((row: CatalogLocation) => chains.has(row.chain_id)) as CatalogLocation[];
@@ -362,7 +381,9 @@ async function loadCatalog(supabase: any): Promise<ReadyCatalog> {
   const evidenceById = new Map<string, CatalogEvidence>((evidenceResult.data ?? []).map((row: CatalogEvidence) => [row.id, row] as const));
   const evidenceIdsByFact = new Map<string, string[]>();
   for (const link of (linksResult.data ?? []) as FactEvidenceLink[]) {
-    evidenceIdsByFact.set(link.fact_id, [...(evidenceIdsByFact.get(link.fact_id) ?? []), link.evidence_id]);
+    const evidenceIds = evidenceIdsByFact.get(link.fact_id);
+    if (evidenceIds) evidenceIds.push(link.evidence_id);
+    else evidenceIdsByFact.set(link.fact_id, [link.evidence_id]);
   }
   const facts = (factsResult.data ?? []).filter((row: CatalogFact) => chains.has(row.chain_id)) as CatalogFact[];
   const restaurantFactsByChain = new Map<string, ReadyFact[]>();
@@ -375,7 +396,11 @@ async function loadCatalog(supabase: any): Promise<ReadyCatalog> {
       return [{ record, source }];
     });
     // Restaurant-level notes must have published source evidence.
-    if (evidence.length) restaurantFactsByChain.set(fact.chain_id, [...(restaurantFactsByChain.get(fact.chain_id) ?? []), { ...fact, evidence }]);
+    if (evidence.length) {
+      const restaurantFacts = restaurantFactsByChain.get(fact.chain_id);
+      if (restaurantFacts) restaurantFacts.push({ ...fact, evidence });
+      else restaurantFactsByChain.set(fact.chain_id, [{ ...fact, evidence }]);
+    }
   }
   const itemLocations = (itemLocationsResult.data ?? []) as ItemLocationLink[];
   const itemsById = new Map<string, ReadyItem>();
@@ -451,23 +476,34 @@ async function loadCatalog(supabase: any): Promise<ReadyCatalog> {
     + (eligibleSummary ? ` Eligible item counts by restaurant: ${eligibleSummary}.` : "")
     + (skippedChains.length ? ` Restaurants skipped for missing item-specific published evidence: ${skippedChains.join(", ")}.` : ""),
   );
-  return { items: [...itemsById.values()], chains, locationsByChain, sourcesByChain, restaurantFactsByChain, itemsById };
+  return {
+    catalog: { items: [...itemsById.values()], chains, locationsByChain, sourcesByChain, restaurantFactsByChain, itemsById },
+    readMs,
+    assemblyMs: performance.now() - assemblyStartedAt,
+  };
 }
 
 async function loadPublishedMenuItems(supabase: any): Promise<CatalogItem[]> {
   const pageSize = 500;
-  const rows: CatalogItem[] = [];
-  for (let offset = 0; offset < MAX_CATALOG_ITEMS; offset += pageSize) {
+  const fetchPage = (offset: number) => {
     const end = Math.min(offset + pageSize, MAX_CATALOG_ITEMS) - 1;
-    const result = await supabase.from("menu_items")
+    return supabase.from("menu_items")
       .select("id,chain_id,name,description,category,serving_role,serving_role_basis,price,image_url,ingredient_disclosure,availability_note,review_status,record_status")
       .eq("record_status", "published")
       .order("id", { ascending: true })
       .range(offset, end);
-    if (result.error) throw new Error("catalog_read_failed");
-    const page = (result.data ?? []) as CatalogItem[];
-    rows.push(...page);
-    if (page.length < end - offset + 1) break;
+  };
+  const firstResult = await fetchPage(0);
+  if (firstResult.error) throw new Error("catalog_read_failed");
+  const rows = (firstResult.data ?? []) as CatalogItem[];
+  if (rows.length === pageSize) {
+    const remainingOffsets = Array.from(
+      { length: Math.ceil(MAX_CATALOG_ITEMS / pageSize) - 1 },
+      (_, index) => (index + 1) * pageSize,
+    );
+    const remainingResults = await Promise.all(remainingOffsets.map(fetchPage));
+    if (remainingResults.some((result: any) => result.error)) throw new Error("catalog_read_failed");
+    rows.push(...remainingResults.flatMap((result: any) => (result.data ?? []) as CatalogItem[]));
   }
   if (rows.length >= MAX_CATALOG_ITEMS) throw new Error("catalog_limit_exceeded");
   return rows;
@@ -475,7 +511,12 @@ async function loadPublishedMenuItems(supabase: any): Promise<CatalogItem[]> {
 
 function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
   const grouped = new Map<string, T[]>();
-  for (const row of rows) grouped.set(key(row), [...(grouped.get(key(row)) ?? []), row]);
+  for (const row of rows) {
+    const groupKey = key(row);
+    const group = grouped.get(groupKey);
+    if (group) group.push(row);
+    else grouped.set(groupKey, [row]);
+  }
   return grouped;
 }
 
@@ -687,7 +728,11 @@ function addUnrestrictedCatalogOptions(
   return { groups };
 }
 
-async function askOpenAI(request: SearchRequest, catalog: ReadyCatalog): Promise<AiSearchSelection> {
+async function askOpenAI(
+  request: SearchRequest,
+  catalog: ReadyCatalog,
+  onRequestComplete: (requestMs: number, inputChars: number) => void,
+): Promise<AiSearchResult> {
   const apiKey = Deno.env.get("OPENAI_API_KEY");
   const model = Deno.env.get("OPENAI_MODEL");
   if (!apiKey || !model) throw new Error("openai_not_configured");
@@ -695,11 +740,16 @@ async function askOpenAI(request: SearchRequest, catalog: ReadyCatalog): Promise
   const catalogData = modelCatalog(catalog);
   const serializedCatalog = JSON.stringify(catalogData);
   if (serializedCatalog.length > MAX_MODEL_CATALOG_CHARS) throw new Error("catalog_context_too_large");
+  const serializedInput = JSON.stringify({ people: request.people, catalog: catalogData });
+  const systemInstructions = instructions();
+  const modelInputChars = systemInstructions.length + serializedInput.length;
   const eligibleChainIds = [...new Set(catalog.items.map((item) => item.chain.id))].sort();
-  console.info(`[Search] Sending ${catalog.items.length} eligible menu items from ${eligibleChainIds.length} restaurants to AI (${serializedCatalog.length} catalog characters).`);
+  console.info(`[Search] Sending ${catalog.items.length} eligible menu items from ${eligibleChainIds.length} restaurants to AI (${serializedCatalog.length} catalog characters, ${serializedInput.length} user-input characters).`);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), OPENAI_TIMEOUT_MS);
+  const requestStartedAt = performance.now();
+  let requestMs = 0;
   let response: Response;
   let payload: unknown;
   try {
@@ -712,8 +762,8 @@ async function askOpenAI(request: SearchRequest, catalog: ReadyCatalog): Promise
         store: false,
         max_output_tokens: MAX_OUTPUT_TOKENS,
         input: [
-          { role: "system", content: instructions() },
-          { role: "user", content: JSON.stringify({ people: request.people, catalog: catalogData }) },
+          { role: "system", content: systemInstructions },
+          { role: "user", content: serializedInput },
         ],
         text: {
           format: {
@@ -735,7 +785,10 @@ async function askOpenAI(request: SearchRequest, catalog: ReadyCatalog): Promise
     throw error;
   } finally {
     clearTimeout(timeout);
+    requestMs = performance.now() - requestStartedAt;
+    onRequestComplete(requestMs, modelInputChars);
   }
+  const parseStartedAt = performance.now();
   if (!isObject(payload) || payload.status !== "completed" || !Array.isArray(payload.output)) {
     if (isObject(payload) && payload.status === "incomplete") {
       const details = isObject(payload.incomplete_details) ? payload.incomplete_details : null;
@@ -761,7 +814,11 @@ async function askOpenAI(request: SearchRequest, catalog: ReadyCatalog): Promise
       : [],
   ))].sort();
   console.info(`[Search] AI selected ${selectedChainIds.length} restaurants: ${selectedChainIds.join(", ") || "none"}.`);
-  return parsed as unknown as AiSearchSelection;
+  return {
+    selection: parsed as unknown as AiSearchSelection,
+    parseMs: performance.now() - parseStartedAt,
+    outputChars: text.length,
+  };
 }
 
 function buildSearchResponse(selection: AiSearchSelection, request: SearchRequest, catalog: ReadyCatalog): Record<string, unknown> {
@@ -1422,10 +1479,12 @@ export default {
   // Search is public and read-only. The anon-scoped client obeys the catalog's
   // RLS policies, which expose published records only.
   fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
+    const requestStartedAt = performance.now();
     if (req.method !== "POST") return errorResponse("method_not_allowed", "Use POST for search requests.", 405);
     const declaredLength = Number(req.headers.get("content-length") ?? "0");
     if (declaredLength > MAX_BODY_BYTES) return errorResponse("request_too_large", "The search request is too large.", 413);
 
+    const parseStartedAt = performance.now();
     let body: unknown;
     try {
       const rawBody = await req.text();
@@ -1437,12 +1496,38 @@ export default {
 
     const parsed = parseSearchRequest(body);
     if (!parsed.ok) return errorResponse(parsed.code, parsed.message, 400);
+    const requestParseMs = performance.now() - parseStartedAt;
+    const workerWasWarm = hasHandledSearchInWorker;
+    hasHandledSearchInWorker = true;
+
+    let catalogReadMs: number | null = null;
+    let catalogAssemblyMs: number | null = null;
+    let modelRequestMs: number | null = null;
+    let modelParseMs: number | null = null;
+    let modelInputChars: number | null = null;
+    let modelOutputChars: number | null = null;
+    let catalogItems: number | null = null;
+    let catalogRestaurants: number | null = null;
+    let responseBuildMs: number | null = null;
 
     try {
-      const catalog = await loadCatalog(ctx.supabase);
-      if (!catalog.items.length) return responseMessage("catalog_not_ready", 503);
-      const selection = await askOpenAI(parsed.value, catalog);
-      const completedSelection = addUnrestrictedCatalogOptions(selection, parsed.value, catalog);
+      const loadedCatalog = await loadCatalog(ctx.supabase);
+      catalogReadMs = loadedCatalog.readMs;
+      catalogAssemblyMs = loadedCatalog.assemblyMs;
+      const catalog = loadedCatalog.catalog;
+      catalogItems = catalog.items.length;
+      catalogRestaurants = new Set(catalog.items.map((item) => item.chain.id)).size;
+      if (!catalog.items.length) throw new Error("catalog_not_ready");
+
+      const aiResult = await askOpenAI(parsed.value, catalog, (requestMs, inputChars) => {
+        modelRequestMs = requestMs;
+        modelInputChars = inputChars;
+      });
+      modelParseMs = aiResult.parseMs;
+      modelOutputChars = aiResult.outputChars;
+
+      const responseBuildStartedAt = performance.now();
+      const completedSelection = addUnrestrictedCatalogOptions(aiResult.selection, parsed.value, catalog);
       const searchResponse = buildSearchResponse(completedSelection, parsed.value, catalog);
       const matches = Array.isArray(searchResponse.matches) ? searchResponse.matches : [];
       const partialGroups = Array.isArray(searchResponse.partialGroups) ? searchResponse.partialGroups : [];
@@ -1453,7 +1538,25 @@ export default {
           : []),
       ])].sort();
       console.info(`[Search] Validated output returned ${returnedChainIds.length} restaurants: ${returnedChainIds.join(", ") || "none"}.`);
-      return Response.json(searchResponse);
+      const result = Response.json(searchResponse);
+      responseBuildMs = performance.now() - responseBuildStartedAt;
+      console.info(JSON.stringify({
+        event: "search_latency",
+        worker: workerWasWarm ? "reused" : "first_search",
+        outcome: "success",
+        request_parse_ms: Math.round(requestParseMs),
+        catalog_read_ms: Math.round(catalogReadMs ?? 0),
+        catalog_assembly_ms: Math.round(catalogAssemblyMs ?? 0),
+        model_request_ms: Math.round(modelRequestMs ?? 0),
+        model_parse_ms: Math.round(modelParseMs ?? 0),
+        response_build_ms: Math.round(responseBuildMs ?? 0),
+        total_ms: Math.round(performance.now() - requestStartedAt),
+        catalog_items: catalogItems,
+        catalog_restaurants: catalogRestaurants,
+        model_input_chars: modelInputChars,
+        model_output_chars: modelOutputChars,
+      }));
+      return result;
     } catch (error) {
       const rawCode = error instanceof Error && error.name === "AbortError" ? "openai_timeout" : error instanceof Error ? error.message : "search_failed";
       const safeCodes = new Set([
@@ -1471,6 +1574,23 @@ export default {
       ]);
       const code = safeCodes.has(rawCode) ? rawCode : rawCode === "AbortError" ? "openai_timeout" : "search_failed";
       const status = code.startsWith("catalog_") || code === "openai_not_configured" ? 503 : 502;
+      console.info(JSON.stringify({
+        event: "search_latency",
+        worker: workerWasWarm ? "reused" : "first_search",
+        outcome: "error",
+        error_code: code,
+        request_parse_ms: Math.round(requestParseMs),
+        catalog_read_ms: catalogReadMs === null ? null : Math.round(catalogReadMs),
+        catalog_assembly_ms: catalogAssemblyMs === null ? null : Math.round(catalogAssemblyMs),
+        model_request_ms: modelRequestMs === null ? null : Math.round(modelRequestMs),
+        model_parse_ms: modelParseMs === null ? null : Math.round(modelParseMs),
+        response_build_ms: responseBuildMs === null ? null : Math.round(responseBuildMs),
+        total_ms: Math.round(performance.now() - requestStartedAt),
+        catalog_items: catalogItems,
+        catalog_restaurants: catalogRestaurants,
+        model_input_chars: modelInputChars,
+        model_output_chars: modelOutputChars,
+      }));
       return responseMessage(code, status);
     }
   }),
