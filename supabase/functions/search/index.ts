@@ -36,6 +36,7 @@ const MAX_PEOPLE = 12;
 const MAX_RESTRICTIONS_PER_PERSON = 16;
 const MAX_CUSTOM_LABEL_LENGTH = 100;
 const MAX_CATALOG_ITEMS = 1_200;
+const MAX_MEALS_PER_PERSON_PER_RESTAURANT = 4;
 // Keep the complete chain catalog in the model's context while avoiding
 // repeated restaurant metadata and generic unknown facts for every item.
 // The backend still attaches each item's full facts and evidence after selection.
@@ -637,7 +638,7 @@ For unknown allergen information, state plainly that the allergen status for tha
 
 Compare allergen labels case-insensitively and treat singular/plural variants as equivalent (for example, Eggs is an egg fact). Unknown allergen status is not a reason to return no options. For each person, recommend relevant catalog items unless the selected item or selected/required component has a published fact that explicitly says it contains an allergen that person avoids. Apply this conflict rule regardless of whether the fact has been independently checked. A missing or unmarked allergen fact means unknown, not safe and not a confirmed conflict; include the candidate as uncertain and state that the catalog does not confirm the allergen status. A not_listed fact is not a contains conflict and may support an uncertain option only when based on a complete ingredient list for the exact configuration. If one option is explicitly marked as containing an allergen, choose a different supported item or component when available. Do not describe an unknown-status item as safe or allergen-free.
 
-  Return groups of people who can each order their own food at a shared restaurant; the entire group does not need to share one dish. Apply each person's restrictions only to that person's meals. Prefer the largest restaurant coverage, and do not omit someone solely because the allergen status of otherwise relevant items is unknown. For each person at each restaurant, return every distinct relevant catalog menu item that does not have an explicit contains conflict with that person's restrictions; do not stop after three or four options. Include unknown-status items as uncertain, with the needed warning. A customizable menu item may appear once with the best-supported component choices for that person. Return full meals first, then sides, then offerings whose role is unknown; sides must follow all suitable full meals. Use matchStatus uncertain when allergen status is unknown. Use each requested opaque person ID exactly. Do not invent IDs. Do not repeat a person, restaurant, or menu item. Rank restaurants and items in preference order. Omit a person only when every relevant available item has an explicit contains conflict or no relevant catalog item exists. Never treat an unmarked allergen field as absence.
+  Return groups of people who can each order their own food at a shared restaurant; the entire group does not need to share one dish. Apply each person's restrictions only to that person's meals. Prefer the largest restaurant coverage, and do not omit someone solely because the allergen status of otherwise relevant items is unknown. For each person at each restaurant, return up to four distinct relevant catalog menu items that do not have an explicit contains conflict with that person's restrictions. Target three options when available. Include unknown-status items as uncertain, with the needed warning. A customizable menu item may appear once with the best-supported component choices for that person. Return full meals first, then sides, then offerings whose role is unknown; sides must follow all suitable full meals. Use matchStatus uncertain when allergen status is unknown. Use each requested opaque person ID exactly. Do not invent IDs. Do not repeat a person, restaurant, or menu item. Rank restaurants and items in preference order. Omit a person only when every relevant available item has an explicit contains conflict or no relevant catalog item exists. Never treat an unmarked allergen field as absence.
 
 Return partial-coverage restaurant options even when one or more restaurants have options for everyone. Group each restaurant under the exact set of people who have at least one validated menu suggestion there. Do not hide restaurants that serve only some group members; the application displays them in a separate section that states they do not cover everyone.
 
@@ -669,42 +670,31 @@ function addUnrestrictedCatalogOptions(
   }));
   const itemsByChain = new Map<string, ReadyItem[]>();
   for (const item of catalog.items) {
-    itemsByChain.set(item.chain.id, [...(itemsByChain.get(item.chain.id) ?? []), item]);
+    const items = itemsByChain.get(item.chain.id);
+    if (items) items.push(item);
+    else itemsByChain.set(item.chain.id, [item]);
   }
 
   let addedOptions = 0;
-  const addedRestaurantIds: string[] = [];
-  for (const [chainId, items] of itemsByChain) {
-    let chainAddedOptions = 0;
-    // Reuse the broadest AI coverage group that already contains this chain
-    // and all unrestricted people. Otherwise keep the fallback in its own
-    // partial-coverage group.
-    const existingGroup = groups
-      .filter((group) => unrestrictedIds.every((id) => group.personIds.includes(id)))
-      .sort((left, right) => right.personIds.length - left.personIds.length)
-      .find((group) => {
-        const restaurant = group.restaurants.find((candidate) => candidate.chainId === chainId);
-        return restaurant && unrestrictedIds.every((id) => restaurant.people.some((person) => person.personId === id));
-      });
-    let targetGroup = existingGroup ?? groups.find((group) =>
-      group.personIds.length === unrestrictedIds.length
-      && unrestrictedIds.every((id) => group.personIds.includes(id))
-    );
-    if (!targetGroup) {
-      targetGroup = { personIds: [...unrestrictedIds], restaurants: [] };
-      groups.push(targetGroup);
+  const addOptionsToGroup = (group: AiGroupSelection, chainId: string, items: ReadyItem[]) => {
+    group.personIds = [...new Set([...group.personIds, ...unrestrictedIds])];
+    let restaurant = group.restaurants.find((candidate) => candidate.chainId === chainId);
+    if (!restaurant) {
+      restaurant = { chainId, people: [] };
+      group.restaurants.push(restaurant);
     }
-    const existingRestaurant = targetGroup.restaurants.find((restaurant) => restaurant.chainId === chainId);
-    const restaurant = existingRestaurant ?? { chainId, people: [] };
-    if (!existingRestaurant) targetGroup.restaurants.push(restaurant);
-
+    const preferredItems = [...items].sort((left, right) => {
+      const roleRank = (role: ServingRole) => role === "full_meal" ? 0 : role === "side" ? 1 : 2;
+      return roleRank(left.record.serving_role || "unknown") - roleRank(right.record.serving_role || "unknown");
+    });
     for (const personId of unrestrictedIds) {
       let person = restaurant.people.find((candidate) => candidate.personId === personId);
       if (!person) {
         person = { personId, meals: [] };
         restaurant.people.push(person);
       }
-      for (const item of items) {
+      for (const item of preferredItems) {
+        if (person.meals.length >= MAX_MEALS_PER_PERSON_PER_RESTAURANT) break;
         if (person.meals.some((meal) => meal.menuItemId === item.record.id)) continue;
         person.meals.push({
           menuItemId: item.record.id,
@@ -715,17 +705,78 @@ function addUnrestrictedCatalogOptions(
           selectedComponents: [],
         });
         addedOptions++;
-        chainAddedOptions++;
       }
     }
-    if (chainAddedOptions) addedRestaurantIds.push(chainId);
+  };
+
+  // Unrestricted people are filled deterministically. Add them to each AI
+  // result group so the shared-restaurant coverage calculation remains intact.
+  const representedChains = new Set<string>();
+  for (const group of groups) {
+    for (const restaurant of group.restaurants) {
+      const items = itemsByChain.get(restaurant.chainId);
+      if (!items) continue;
+      representedChains.add(restaurant.chainId);
+      addOptionsToGroup(group, restaurant.chainId, items);
+    }
   }
 
-  console.info(
-    `[Search] Added ${addedOptions} catalog-backed options for unrestricted people across ${addedRestaurantIds.length} restaurants omitted by AI.`
-    + (addedRestaurantIds.length ? ` Restaurants: ${addedRestaurantIds.sort().join(", ")}.` : ""),
-  );
+  const missingChains = [...itemsByChain.entries()].filter(([chainId]) => !representedChains.has(chainId));
+  if (missingChains.length) {
+    let fallbackGroup = groups.find((group) =>
+      group.personIds.length === unrestrictedIds.length
+      && unrestrictedIds.every((id) => group.personIds.includes(id))
+    );
+    if (!fallbackGroup) {
+      fallbackGroup = { personIds: [...unrestrictedIds], restaurants: [] };
+      groups.push(fallbackGroup);
+    }
+    for (const [chainId, items] of missingChains) addOptionsToGroup(fallbackGroup, chainId, items);
+  }
+
+  console.info(`[Search] Added ${addedOptions} catalog-backed options for unrestricted people.`);
   return { groups };
+}
+
+function hasExplicitConflict(facts: ReadyFact[], person: SearchPerson): boolean {
+  return person.restrictions.some((restriction) =>
+    restriction.severity >= 2
+    && facts.some((fact) => fact.claim_status === "contains" && factMatchesRestriction(fact, restriction))
+  );
+}
+
+function itemCouldMatchAnyPerson(item: ReadyItem, people: SearchPerson[]): boolean {
+  const itemFacts = item.facts.filter((fact) => fact.component_id === null);
+  const fixedComponentFacts = item.components
+    .filter((component) => component.selectionMode === "included" || component.selectionMode === "required")
+    .flatMap((component) => component.facts);
+  const choiceGroups = new Map<string, typeof item.components>();
+  for (const component of item.components) {
+    if (component.selectionMode !== "choice") continue;
+    const group = choiceGroups.get(component.group);
+    if (group) group.push(component);
+    else choiceGroups.set(component.group, [component]);
+  }
+
+  return people.some((person) => {
+    if (hasExplicitConflict([...itemFacts, ...fixedComponentFacts], person)) return false;
+    return [...choiceGroups.values()].every((choices) =>
+      choices.some((choice) => !hasExplicitConflict(choice.facts, person))
+    );
+  });
+}
+
+function candidateCatalog(catalog: ReadyCatalog, people: SearchPerson[]): ReadyCatalog {
+  const items = catalog.items.filter((item) => itemCouldMatchAnyPerson(item, people));
+  const chainIds = new Set(items.map((item) => item.chain.id));
+  return {
+    items,
+    chains: new Map([...catalog.chains].filter(([chainId]) => chainIds.has(chainId))),
+    locationsByChain: new Map([...catalog.locationsByChain].filter(([chainId]) => chainIds.has(chainId))),
+    sourcesByChain: new Map([...catalog.sourcesByChain].filter(([chainId]) => chainIds.has(chainId))),
+    restaurantFactsByChain: new Map([...catalog.restaurantFactsByChain].filter(([chainId]) => chainIds.has(chainId))),
+    itemsById: new Map(items.map((item) => [item.record.id, item] as const)),
+  };
 }
 
 async function askOpenAI(
@@ -910,6 +961,7 @@ function buildSearchResponse(selection: AiSearchSelection, request: SearchReques
         const meals: Record<string, unknown>[] = [];
         const seenMeals = new Set<string>();
         for (const { rawMeal } of chosenMeals) {
+          if (meals.length >= MAX_MEALS_PER_PERSON_PER_RESTAURANT) break;
           let meal: Record<string, unknown>;
           try {
             meal = buildMeal(rawMeal, person, rawRestaurant.chainId, catalog);
@@ -1508,6 +1560,9 @@ export default {
     let modelOutputChars: number | null = null;
     let catalogItems: number | null = null;
     let catalogRestaurants: number | null = null;
+    let modelCandidateItems: number | null = null;
+    let modelCandidateRestaurants: number | null = null;
+    let candidateBuildMs: number | null = null;
     let responseBuildMs: number | null = null;
 
     try {
@@ -1519,15 +1574,32 @@ export default {
       catalogRestaurants = new Set(catalog.items.map((item) => item.chain.id)).size;
       if (!catalog.items.length) throw new Error("catalog_not_ready");
 
-      const aiResult = await askOpenAI(parsed.value, catalog, (requestMs, inputChars) => {
-        modelRequestMs = requestMs;
-        modelInputChars = inputChars;
-      });
-      modelParseMs = aiResult.parseMs;
-      modelOutputChars = aiResult.outputChars;
+      const restrictedRequest = {
+        people: parsed.value.people.filter((person) => person.restrictions.length > 0),
+      };
+      let selection: AiSearchSelection = { groups: [] };
+      if (restrictedRequest.people.length) {
+        const candidateStartedAt = performance.now();
+        const candidates = candidateCatalog(catalog, restrictedRequest.people);
+        candidateBuildMs = performance.now() - candidateStartedAt;
+        modelCandidateItems = candidates.items.length;
+        modelCandidateRestaurants = new Set(candidates.items.map((item) => item.chain.id)).size;
+        if (candidates.items.length) {
+          const aiResult = await askOpenAI(restrictedRequest, candidates, (requestMs, inputChars) => {
+            modelRequestMs = requestMs;
+            modelInputChars = inputChars;
+          });
+          selection = aiResult.selection;
+          modelParseMs = aiResult.parseMs;
+          modelOutputChars = aiResult.outputChars;
+        }
+      } else {
+        modelCandidateItems = 0;
+        modelCandidateRestaurants = 0;
+      }
 
       const responseBuildStartedAt = performance.now();
-      const completedSelection = addUnrestrictedCatalogOptions(aiResult.selection, parsed.value, catalog);
+      const completedSelection = addUnrestrictedCatalogOptions(selection, parsed.value, catalog);
       const searchResponse = buildSearchResponse(completedSelection, parsed.value, catalog);
       const matches = Array.isArray(searchResponse.matches) ? searchResponse.matches : [];
       const partialGroups = Array.isArray(searchResponse.partialGroups) ? searchResponse.partialGroups : [];
@@ -1553,6 +1625,9 @@ export default {
         total_ms: Math.round(performance.now() - requestStartedAt),
         catalog_items: catalogItems,
         catalog_restaurants: catalogRestaurants,
+        model_candidate_items: modelCandidateItems,
+        model_candidate_restaurants: modelCandidateRestaurants,
+        candidate_build_ms: Math.round(candidateBuildMs ?? 0),
         model_input_chars: modelInputChars,
         model_output_chars: modelOutputChars,
       }));
@@ -1588,6 +1663,9 @@ export default {
         total_ms: Math.round(performance.now() - requestStartedAt),
         catalog_items: catalogItems,
         catalog_restaurants: catalogRestaurants,
+        model_candidate_items: modelCandidateItems,
+        model_candidate_restaurants: modelCandidateRestaurants,
+        candidate_build_ms: candidateBuildMs === null ? null : Math.round(candidateBuildMs),
         model_input_chars: modelInputChars,
         model_output_chars: modelOutputChars,
       }));
