@@ -137,6 +137,16 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 - [x] Add a few menu-item previews to restaurant result cards, label who each is for, favor different group members when possible, and let users open the restaurant for more options.
 - [x] Add a modest **Filter** button that expands one combined category list using the maintained cuisine/style labels. Support multiple selections with **Apply**; require restaurants to match all selected categories and offer **Clear filters** when none match.
 
+#### V3 frontend changes agreed with Eliza
+
+- [x] Add a **Restriction level details** button beside **Done** on the dietary-needs screen; on narrow phones, place it on a second row below **Done**. Open a read-only popup with all four colored markers, short labels, and explanations.
+- [x] Close the restriction-level popup by **X**, outside tap, Escape, and browser/phone Back; Back should close the popup before navigating away from the screen.
+- [x] Fix the **Uncertain** result label so its border surrounds all four sides.
+- [x] Show the agreed AI-use note under the search loading animation: “Wait just a moment while our AI uses available menu information to suggest meal ideas for your group.”
+- [x] Make browser/phone Back and Forward traverse the app's screen history, persist that history across reloads, allow Back to leave from **Welcome**, and return to the prior screen after **Done** or saving a person.
+- [x] Make Back close an open restriction popup or restaurant filter panel before changing screens. Show unsaved-change prompts only when the current person or need data actually differs from its saved/draft state.
+- [ ] Walk through browser and phone Back/Forward across group setup, needs selection, search, and overlays, including reloads and clean versus unsaved edits.
+
 #### Later frontend features
 
 - [ ] Add price filters after the core matching flow is working.
@@ -179,6 +189,8 @@ Status: `[ ]` not started / `[~]` in progress / `[x]` done
 
 | Date and time | Change |
 | --- | --- |
+| 2026-12-07 16:56 America/Denver | Implemented v3 restriction details, browser history, uncertain label, and search loading note; left the manual walkthrough open. |
+| 2026-12-07 12:50 America/Denver | Added the agreed v3 restriction details popup, browser history behavior, uncertain-label border, and AI search loading note to the specs and frontend tasks. |
 | 2026-11-30 | Made the full My group person card open editing, changed the chevron to a pencil icon, and kept removal as a separate action. |
 | 2026-11-30 | Moved selected custom needs into the main needs list and made the custom entry section collapse after adding one. |
 | 2026-11-30 | Implemented the agreed v2 frontend updates, including wrapped severity labels on phone layouts, session restoration, group and needs editing, privacy copy, result previews, and category filters. |

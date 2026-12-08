@@ -22,6 +22,8 @@ Food with Friends is a mobile-forward web app that helps a group choose restaura
 - On a person's details screen, **Add dietary needs** opens a multi-select screen. Show all specific restriction choices there. Use larger square selection controls that fill when selected.
 - Existing needs appear checked with their current severity. Unchecking an existing need removes it when the organizer taps **Done**; the **X** on the person's details screen also removes that need.
 - Each restriction row shows all four short severity labels: **Preference**, **Avoid**, **No contact**, and **Room-level**. Highlight the current selection; a new need defaults to **Avoid**. Tapping a severity label also selects the need.
+- Put a **Restriction level details** button beside **Done** on the dietary-needs selection screen. On narrow phones, place it on a second row below **Done**. It opens a read-only popup showing the four colored triangle markers, short labels, and explanations; the levels themselves are not clickable in this popup.
+- Close the restriction-level popup with its **X**, a tap outside, Escape, or browser/phone Back. Browser/phone Back closes the popup first without leaving the dietary-needs screen.
 - Put **Done** at the top of the multi-select screen. Tapping it applies all selections and returns to the person's details screen. A person may have no dietary needs; an empty needs list is valid.
 - Expand **Custom** to show a custom-need text field and the four severity choices. The organizer may choose a severity while entering the need; if none is chosen, use **Avoid**. When Custom opens, scroll the field into view and focus it so the mobile keyboard can open. Its checkmark adds the custom need to pending selections without leaving the multi-select screen; **Done** applies it with the other selections.
 - If the organizer presses **Back** from the multi-select screen with pending changes, offer **Save and return**, **Discard changes**, or **Keep editing**.
@@ -34,6 +36,8 @@ Food with Friends is a mobile-forward web app that helps a group choose restaura
 ### Navigation, privacy, and readability
 
 - On reload, restore the current screen and all entered data, including an in-progress person draft. Show Welcome only when there is no group data in the current tab session.
+- Browser/phone Back and Forward navigate through the screens the user visited in the app, including screens left by **Done** or saving a person. Restore this navigation history across reloads. Back from **Welcome** may leave the app. If the filter panel or restriction-level popup is open, Back closes it first and stays on the current screen.
+- When Back would leave a person or dietary-needs screen, show the existing save/discard confirmation only if there are actual unsaved changes. If the current values have not changed from the saved/draft values, let the user leave without a prompt.
 - Tapping the logo returns to My group. If there are unsaved person edits, ask for confirmation before leaving the editor.
 - Show this privacy note on every screen except the dietary-needs selection screen: “Your group’s names stay in this browser tab. When you search, dietary needs are sent to the search service. Other app users can’t see your group’s information. The browser clears its local copy when you close the tab.”
 - Do not claim that search restrictions are not retained by the backend; that retention behavior is not yet known.
@@ -54,6 +58,8 @@ Use these restriction levels for each need:
 - The highest ranking priority is whether every group member has at least one suitable menu item. People do not need to share the same dish.
 - If no restaurant works for everyone, show partial matches grouped by the people each restaurant works for. A restaurant may appear in more than one group, and groups covering more people appear first.
 - If no restaurant works for anyone in the group, show a **No matches** state with an option to edit the group and search again.
+- Show a complete border around the **Uncertain** label on restaurant result cards.
+- While restaurant search is in progress, show this note under the loading animation: “Wait just a moment while our AI uses available menu information to suggest meal ideas for your group.”
 - Selecting a restaurant opens its detail page. Show each person's meal ideas in a horizontally scrollable row; the page itself can scroll vertically for more information.
 - Keep an **Edit group** control available on the results, restaurant, and meal pages so the organizer can revise the group at any point during browsing.
 - Selecting a meal idea opens a separate meal detail page with its exact restaurant-sourced name, description, ingredients, price, sources, and warnings. Do not append the serving role, category, or configuration to the name or title; put those details in separate fields and the description. Show an image when available and omit the image area otherwise. Identify who the meal is for and whether it works as listed or needs a modification. The description states whether the item is a full meal, a side (and that it is not a full meal), or unclear based on the menu.
