@@ -1230,7 +1230,7 @@ export default function Home() {
       <button className="back-link" onClick={() => navigateToScreen("results")}><span aria-hidden="true">←</span> Back to results</button>
       {isSampleRestaurant && <div className="prototype-note"><strong>Sample menu only.</strong> No suitability has been determined for anyone in your group.</div>}
       <h1>{selectedRestaurant.name}</h1>
-      <p className="restaurant-meta">{formatRestaurantCities(selectedRestaurant.cities)} · {selectedRestaurant.price ?? "Price not available"}</p>
+      <p className="restaurant-meta">{formatRestaurantCities(selectedRestaurant.cities)}{selectedRestaurant.price ? ` · ${selectedRestaurant.price}` : ""}</p>
       {selectedRestaurant.cuisineTypes.length > 0 && <p className="restaurant-meta">Cuisine: {formatCuisineTypes(selectedRestaurant.cuisineTypes)}</p>}
       {isSampleRestaurant ? <section className="meal-section">
         <h2>Sample menu items</h2>
@@ -1317,7 +1317,7 @@ export default function Home() {
           : <p className="muted">No ingredient details listed.</p>}
         <p className="ingredient-note">{ingredientDisclosureText(ingredientDisclosure)}</p>
       </section>
-      <section className="detail-section"><h2>Price</h2><p>{meal.price ?? "Not listed"}</p></section>
+      {meal.price && <section className="detail-section"><h2>Price</h2><p>{meal.price}</p></section>}
       <section className="detail-section"><h2>Sources</h2><SourceLinks sources={mealSources} citations={isSampleMeal ? [] : meal.citations} /></section>
       {otherWarnings.length > 0 && <section className="detail-section"><h2>Warnings</h2><ul className="warning-list">
         {otherWarnings.map((warning) => <li key={warning}>{warning}</li>)}
@@ -1416,7 +1416,7 @@ function RestaurantCard({
 }) {
   const previews = restaurantPreview(restaurant, personNames, onlyPeopleIds);
   return <button className="restaurant-card" onClick={onClick}>
-    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{coverageLabel && <span className="restaurant-meta">{coverageLabel}</span>}{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
+    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)}{restaurant.price ? ` · ${restaurant.price}` : ""}</span>{coverageLabel && <span className="restaurant-meta">{coverageLabel}</span>}{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
       {previews.length > 0 && <span className="restaurant-previews" aria-label="Suggested menu previews">
         {previews.map(({ meal, personName }) => <span className="restaurant-preview" key={`${personName}-${meal.id}`}><span className="preview-meal-name">{meal.name}</span><span className="preview-person">For {personName}</span></span>)}
       </span>}
