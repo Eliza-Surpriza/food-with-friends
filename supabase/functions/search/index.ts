@@ -812,6 +812,7 @@ async function askOpenAI(
         model,
         store: false,
         max_output_tokens: MAX_OUTPUT_TOKENS,
+        ...(model === "gpt-6-luna" ? { reasoning: { effort: "low" } } : {}),
         input: [
           { role: "system", content: systemInstructions },
           { role: "user", content: serializedInput },
@@ -1616,6 +1617,7 @@ export default {
         event: "search_latency",
         worker: workerWasWarm ? "reused" : "first_search",
         outcome: "success",
+        model: Deno.env.get("OPENAI_MODEL") ?? null,
         request_parse_ms: Math.round(requestParseMs),
         catalog_read_ms: Math.round(catalogReadMs ?? 0),
         catalog_assembly_ms: Math.round(catalogAssemblyMs ?? 0),
@@ -1654,6 +1656,7 @@ export default {
         worker: workerWasWarm ? "reused" : "first_search",
         outcome: "error",
         error_code: code,
+        model: Deno.env.get("OPENAI_MODEL") ?? null,
         request_parse_ms: Math.round(requestParseMs),
         catalog_read_ms: catalogReadMs === null ? null : Math.round(catalogReadMs),
         catalog_assembly_ms: catalogAssemblyMs === null ? null : Math.round(catalogAssemblyMs),
