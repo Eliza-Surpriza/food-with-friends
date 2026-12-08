@@ -24,6 +24,14 @@ type Removal = { kind: "need"; id: string } | { kind: "person"; id: string };
 type ResultMode = "best" | "partial" | "none";
 type SampleMenuItem = (typeof sampleMenuItems)[number];
 type ExitPrompt = null | "person" | "group";
+type AppHistoryEntry = {
+  app: "food-with-friends";
+  screen: Screen;
+  personId?: string;
+  needId?: string;
+  overlay?: "restriction-details" | "filter";
+};
+const APP_HISTORY_KEY = "foodWithFriends";
 type PersistedAppState = {
   screen: Screen;
   people: Person[];
@@ -34,6 +42,7 @@ type PersistedAppState = {
   customText: string;
   customSeverity: Severity;
   customOpen: boolean;
+  restrictionDetailsOpen: boolean;
   selectedRestaurant: RestaurantResult | null;
   selectedMeal: MealSuggestion | SampleMenuItem | null;
   resultMode: ResultMode;
@@ -61,6 +70,17 @@ function needsMatch(left: Need[], right: Need[]): boolean {
 
 function personMatches(left: Person, right: Person): boolean {
   return left.id === right.id && left.name === right.name && needsMatch(left.needs, right.needs);
+}
+
+function appHistoryEntryFrom(state: unknown): AppHistoryEntry | null {
+  if (!state || typeof state !== "object") return null;
+  const entry = (state as Record<string, unknown>)[APP_HISTORY_KEY];
+  if (!entry || typeof entry !== "object") return null;
+  const candidate = entry as Partial<AppHistoryEntry>;
+  const validScreens: Screen[] = ["welcome", "person", "needs", "severity", "group", "results", "restaurant", "meal"];
+  return candidate.app === "food-with-friends" && candidate.screen && validScreens.includes(candidate.screen)
+    ? candidate as AppHistoryEntry
+    : null;
 }
 
 function categoryMatches(restaurant: RestaurantResult, selected: string[]): boolean {
@@ -166,6 +186,36 @@ function Dialog({ title, children }: { title: string; children: ReactNode }) {
       </section>
     </div>
   );
+}
+
+function RestrictionDetailsDialog({ onClose }: { onClose: () => void }) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  return <div className="dialog-backdrop restriction-details-backdrop" role="presentation" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section className="dialog restriction-details-dialog" role="dialog" aria-modal="true" aria-labelledby="restriction-details-title">
+      <button ref={closeButtonRef} className="icon-button restriction-details-close" type="button" onClick={onClose} aria-label="Close restriction level details">×</button>
+      <h2 id="restriction-details-title">Restriction level details</h2>
+      <div className="severity-options">
+        {SEVERITIES.map((item) => <div className="severity-option severity-option-readonly" key={item.value}>
+          <span className="severity-option-marker"><SeverityMarker value={item.value} /><span className="severity-short-label">{item.shortLabel}</span></span>
+          <span><span className="severity-title">{item.title}{item.value === 2 ? " · Default" : ""}</span><span className="severity-description">{item.description}</span></span>
+        </div>)}
+      </div>
+    </section>
+  </div>;
 }
 
 function SeverityChoices({
@@ -275,6 +325,7 @@ export default function Home() {
   const [customSeverity, setCustomSeverity] = useState<Severity>(2);
   const [customError, setCustomError] = useState("");
   const [customOpen, setCustomOpen] = useState(false);
+  const [restrictionDetailsOpen, setRestrictionDetailsOpen] = useState(false);
   const [focusCustomOnOpen, setFocusCustomOnOpen] = useState(false);
   const [removePrompt, setRemovePrompt] = useState<Removal | null>(null);
   const [exitPrompt, setExitPrompt] = useState<ExitPrompt>(null);
@@ -291,6 +342,124 @@ export default function Home() {
   const [pendingCategories, setPendingCategories] = useState<string[]>([]);
   const [filterExpanded, setFilterExpanded] = useState(false);
   const customInputRef = useRef<HTMLInputElement>(null);
+  const restrictionDetailsButtonRef = useRef<HTMLButtonElement>(null);
+  const restrictionDetailsWasOpenRef = useRef(false);
+  const pendingBrowserTargetRef = useRef<AppHistoryEntry | null>(null);
+  const skipNextPopRef = useRef(false);
+  const activeOverlayRef = useRef<AppHistoryEntry["overlay"] | null>(null);
+  const currentAppStateRef = useRef({
+    screen,
+    people,
+    draft,
+    editingPersonId,
+    selectedNeeds,
+    customText,
+    customOpen,
+    selectedRestaurant,
+    selectedMeal,
+    resultMode,
+    liveResponse,
+    searchError,
+    filterExpanded,
+    restrictionDetailsOpen,
+  });
+  currentAppStateRef.current = {
+    screen,
+    people,
+    draft,
+    editingPersonId,
+    selectedNeeds,
+    customText,
+    customOpen,
+    selectedRestaurant,
+    selectedMeal,
+    resultMode,
+    liveResponse,
+    searchError,
+    filterExpanded,
+    restrictionDetailsOpen,
+  };
+
+  const buildHistoryEntry = (target: Screen, personId?: string, needId?: string, overlay?: AppHistoryEntry["overlay"]): AppHistoryEntry => ({
+    app: "food-with-friends",
+    screen: target,
+    ...((personId ?? (["person", "needs", "severity"].includes(target) ? currentAppStateRef.current.draft?.id : undefined)) ? {
+      personId: personId ?? currentAppStateRef.current.draft?.id,
+    } : {}),
+    ...(needId ? { needId } : {}),
+    ...(overlay ? { overlay } : {}),
+  });
+
+  const navigateToScreen = (target: Screen, personId?: string, needId?: string) => {
+    if (hydrated && target !== currentAppStateRef.current.screen) {
+      if (currentAppStateRef.current.restrictionDetailsOpen) {
+        activeOverlayRef.current = null;
+        setRestrictionDetailsOpen(false);
+      }
+      if (currentAppStateRef.current.filterExpanded) {
+        activeOverlayRef.current = null;
+        setFilterExpanded(false);
+      }
+      const entry = buildHistoryEntry(target, personId, needId);
+      const existing = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+      window.history.pushState({ ...existing, [APP_HISTORY_KEY]: entry }, "", window.location.href);
+    }
+    setScreen(target);
+  };
+
+  const pushOverlayHistoryEntry = (overlay: NonNullable<AppHistoryEntry["overlay"]>) => {
+    const existingEntry = appHistoryEntryFrom(window.history.state);
+    const entry = buildHistoryEntry(currentAppStateRef.current.screen, existingEntry?.personId, existingEntry?.needId, overlay);
+    const existing = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+    window.history.pushState({ ...existing, [APP_HISTORY_KEY]: entry }, "", window.location.href);
+  };
+
+  const closeOverlayWithHistory = (overlay: NonNullable<AppHistoryEntry["overlay"]>) => {
+    if (appHistoryEntryFrom(window.history.state)?.overlay === overlay) window.history.back();
+    else {
+      activeOverlayRef.current = null;
+      if (overlay === "filter") setFilterExpanded(false);
+      else setRestrictionDetailsOpen(false);
+    }
+  };
+
+  const restoreHistoryEntry = (entry: AppHistoryEntry, draftOverride?: Person) => {
+    const current = currentAppStateRef.current;
+    if (entry.screen === "welcome" && current.people.length > 0) {
+      const groupEntry = buildHistoryEntry("group");
+      const existing = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+      window.history.replaceState({ ...existing, [APP_HISTORY_KEY]: groupEntry }, "", window.location.href);
+      setScreen("group");
+      return;
+    }
+    if (["person", "needs", "severity"].includes(entry.screen)) {
+      const person = (draftOverride?.id === entry.personId ? draftOverride : null)
+        ?? (current.draft?.id === entry.personId ? current.draft : null)
+        ?? current.people.find((item) => item.id === entry.personId)
+        ?? null;
+      if (!person) {
+        setDraft(null);
+        setEditingPersonId(null);
+        setSelectedNeeds([]);
+        setActiveNeedId(null);
+        setScreen("group");
+        return;
+      }
+      const copy = copyPerson(person);
+      setDraft(copy);
+      setEditingPersonId(current.people.some((item) => item.id === person.id) ? person.id : null);
+      setSelectedNeeds(entry.screen === "needs" && current.draft?.id === person.id
+        ? current.selectedNeeds.map((need) => ({ ...need }))
+        : copyPerson(person).needs);
+      setActiveNeedId(entry.screen === "severity" ? entry.needId ?? null : null);
+    } else if (entry.screen === "group") {
+      setActiveNeedId(null);
+    }
+    activeOverlayRef.current = entry.overlay ?? null;
+    setRestrictionDetailsOpen(entry.overlay === "restriction-details");
+    setFilterExpanded(entry.overlay === "filter");
+    setScreen(entry.screen);
+  };
 
   useEffect(() => {
     try {
@@ -308,6 +477,7 @@ export default function Home() {
           setCustomText(state.customText ?? "");
           setCustomSeverity(state.customSeverity ?? 2);
           setCustomOpen(state.customOpen ?? false);
+          setRestrictionDetailsOpen(state.restrictionDetailsOpen ?? false);
           setSelectedRestaurant(state.selectedRestaurant ?? null);
           setSelectedMeal(state.selectedMeal ?? null);
           setResultMode(state.resultMode ?? "best");
@@ -343,6 +513,7 @@ export default function Home() {
       customText,
       customSeverity,
       customOpen,
+      restrictionDetailsOpen,
       selectedRestaurant,
       selectedMeal,
       resultMode,
@@ -360,8 +531,95 @@ export default function Home() {
       // Keep the app usable if browser storage is unavailable or full.
     }
   }, [hydrated, screen, people, draft, editingPersonId, activeNeedId, selectedNeeds, customText, customSeverity,
-    customOpen, selectedRestaurant, selectedMeal, resultMode, liveResponse, personByRequestId, searchError,
+    customOpen, restrictionDetailsOpen, selectedRestaurant, selectedMeal, resultMode, liveResponse, personByRequestId, searchError,
     appliedCategories, pendingCategories, filterExpanded, searching]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const currentEntry = appHistoryEntryFrom(window.history.state);
+    activeOverlayRef.current = currentEntry?.overlay ?? null;
+    if (currentEntry?.overlay === "restriction-details") setRestrictionDetailsOpen(true);
+    if (currentEntry?.overlay === "filter") setFilterExpanded(true);
+    const activeOverlay = currentEntry?.overlay
+      ?? (restrictionDetailsOpen ? "restriction-details" : filterExpanded ? "filter" : undefined);
+    const currentRoute = buildHistoryEntry(screen, draft?.id ?? editingPersonId ?? undefined, activeNeedId ?? undefined, activeOverlay);
+    const existingState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+
+    if (!currentEntry) {
+      const previousScreen: Partial<Record<Screen, Screen>> = {
+        person: "group",
+        needs: "person",
+        severity: "person",
+        results: "group",
+        restaurant: "results",
+        meal: "restaurant",
+      };
+      const parent = previousScreen[screen] ?? (screen === "group" ? "group" : undefined);
+      if (parent) {
+        const parentEntry = buildHistoryEntry(parent, ["person", "needs", "severity"].includes(parent) ? draft?.id ?? editingPersonId ?? undefined : undefined);
+        window.history.replaceState({ ...existingState, [APP_HISTORY_KEY]: parentEntry }, "", window.location.href);
+        window.history.pushState({ ...existingState, [APP_HISTORY_KEY]: currentRoute }, "", window.location.href);
+      } else {
+        window.history.replaceState({ ...existingState, [APP_HISTORY_KEY]: currentRoute }, "", window.location.href);
+      }
+    } else if (!pendingBrowserTargetRef.current) {
+      window.history.replaceState({ ...existingState, [APP_HISTORY_KEY]: currentRoute }, "", window.location.href);
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      if (skipNextPopRef.current) {
+        skipNextPopRef.current = false;
+        return;
+      }
+      const current = currentAppStateRef.current;
+      const target = appHistoryEntryFrom(event.state);
+
+      if (current.restrictionDetailsOpen || current.filterExpanded || activeOverlayRef.current) {
+        activeOverlayRef.current = null;
+        setRestrictionDetailsOpen(false);
+        setFilterExpanded(false);
+        return;
+      }
+
+      const original = current.editingPersonId
+        ? current.people.find((person) => person.id === current.editingPersonId)
+        : null;
+      const personChanges = current.screen === "person" && current.draft
+        ? original
+          ? !personMatches(current.draft, original)
+          : current.draft.name.length > 0 || current.draft.needs.length > 0
+        : false;
+      const needChanges = current.screen === "needs" && current.draft
+        ? !needsMatch(current.selectedNeeds, current.draft.needs)
+          || (current.customOpen && current.customText.trim().length > 0)
+        : false;
+
+      if (target && (personChanges || needChanges)) {
+        pendingBrowserTargetRef.current = target;
+        if (needChanges) setNeedsExitPrompt(true);
+        else setExitPrompt("group");
+        return;
+      }
+      if (target) restoreHistoryEntry(target);
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || pendingBrowserTargetRef.current) return;
+    const current = appHistoryEntryFrom(window.history.state);
+    if (!current) return;
+    const overlay = restrictionDetailsOpen
+      ? "restriction-details"
+      : filterExpanded
+        ? "filter"
+        : current.overlay;
+    const entry = buildHistoryEntry(screen, draft?.id ?? editingPersonId ?? undefined, activeNeedId ?? undefined, overlay);
+    const existingState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+    window.history.replaceState({ ...existingState, [APP_HISTORY_KEY]: entry }, "", window.location.href);
+  }, [hydrated, screen, draft?.id, editingPersonId, activeNeedId, restrictionDetailsOpen, filterExpanded]);
 
   useEffect(() => {
     if (!hydrated || screen !== "needs" || !customOpen || !focusCustomOnOpen) return;
@@ -373,6 +631,13 @@ export default function Home() {
     return () => window.cancelAnimationFrame(frame);
   }, [hydrated, screen, customOpen, focusCustomOnOpen]);
 
+  useEffect(() => {
+    if (restrictionDetailsWasOpenRef.current && !restrictionDetailsOpen && screen === "needs") {
+      restrictionDetailsButtonRef.current?.focus();
+    }
+    restrictionDetailsWasOpenRef.current = restrictionDetailsOpen;
+  }, [restrictionDetailsOpen, screen]);
+
   const activeNeed = useMemo(
     () => draft?.needs.find((need) => need.id === activeNeedId) ?? null,
     [draft, activeNeedId],
@@ -381,13 +646,14 @@ export default function Home() {
   if (!hydrated) return null;
 
   const beginPerson = () => {
-    setDraft({ id: newId(), name: "", needs: [] });
+    const person = { id: newId(), name: "", needs: [] };
+    setDraft(person);
     setEditingPersonId(null);
     setSelectedNeeds([]);
     setNameError("");
     setCustomText("");
     setCustomSeverity(2);
-    setScreen("person");
+    navigateToScreen("person", person.id);
   };
 
   const openPerson = (person: Person) => {
@@ -395,7 +661,7 @@ export default function Home() {
     setEditingPersonId(person.id);
     setSelectedNeeds(copyPerson(person).needs);
     setNameError("");
-    setScreen("person");
+    navigateToScreen("person", person.id);
   };
 
   const openNeeds = () => {
@@ -407,7 +673,7 @@ export default function Home() {
     setCustomSeverity(2);
     setCustomError("");
     setNeedsExitPrompt(false);
-    setScreen("needs");
+    navigateToScreen("needs", draft.id);
   };
 
   const toggleNeed = (type: RestrictionType, label: string) => {
@@ -456,33 +722,35 @@ export default function Home() {
     return [...selectedNeeds, { id: newId(), type: "custom", label, severity: customSeverity }];
   };
 
-  const saveSelectedNeeds = (includeCustomText = true) => {
-    if (!draft) return;
+  const saveSelectedNeeds = (includeCustomText = true, shouldNavigate = true): Person | null => {
+    if (!draft) return null;
     const needs = needsForCommit(includeCustomText);
-    if (!needs) return;
-    setDraft({ ...draft, needs: copyPerson({ ...draft, needs }).needs });
-    setSelectedNeeds(copyPerson({ ...draft, needs }).needs);
+    if (!needs) return null;
+    const updated = copyPerson({ ...draft, needs });
+    setDraft(updated);
+    setSelectedNeeds(copyPerson(updated).needs);
     setCustomText("");
     setCustomError("");
     setNeedsExitPrompt(false);
-    setScreen("person");
+    if (shouldNavigate) navigateToScreen("person", draft.id);
+    return updated;
   };
 
-  const discardSelectedNeeds = () => {
+  const discardSelectedNeeds = (shouldNavigate = true) => {
     if (draft) setSelectedNeeds(copyPerson(draft).needs);
     setCustomText("");
     setCustomError("");
     setNeedsExitPrompt(false);
-    setScreen("person");
+    if (shouldNavigate && draft) navigateToScreen("person", draft.id);
   };
 
-  const savePerson = (personToSave: Person | null = draft): boolean => {
+  const savePerson = (personToSave: Person | null = draft, shouldNavigate = true): boolean => {
     if (!personToSave) return false;
     setDraft(personToSave);
     const name = personToSave.name.trim();
     if (!name) {
       setNameError("Please enter a name.");
-      setScreen("person");
+      navigateToScreen("person", personToSave.id);
       return false;
     }
     const isDuplicate = people.some((person) =>
@@ -490,7 +758,7 @@ export default function Home() {
     );
     if (isDuplicate) {
       setNameError("That name is already used in this group.");
-      setScreen("person");
+      navigateToScreen("person", personToSave.id);
       return false;
     }
     const saved = { ...personToSave, name };
@@ -501,7 +769,7 @@ export default function Home() {
     setEditingPersonId(null);
     setSelectedNeeds([]);
     setNameError("");
-    setScreen("group");
+    if (shouldNavigate) navigateToScreen("group");
     return true;
   };
 
@@ -516,14 +784,14 @@ export default function Home() {
     return draftIsChanged || needsAreChanged || customTextIsPending;
   };
 
-  const discardPersonDraft = () => {
+  const discardPersonDraft = (shouldNavigate = true) => {
     setDraft(null);
     setEditingPersonId(null);
     setSelectedNeeds([]);
     setCustomText("");
     setCustomError("");
     setExitPrompt(null);
-    setScreen("group");
+    if (shouldNavigate) navigateToScreen("group");
   };
 
   const returnToGroup = () => {
@@ -540,7 +808,7 @@ export default function Home() {
 
   const handleNeedsBack = () => {
     if (draft && (!needsMatch(selectedNeeds, draft.needs) || (customOpen && customText.trim().length > 0))) setNeedsExitPrompt(true);
-    else setScreen("person");
+    else if (draft) navigateToScreen("person", draft.id);
   };
 
   const confirmPersonSaveAndExit = () => {
@@ -552,6 +820,70 @@ export default function Home() {
     const personToSave = screen === "needs" && draft && needs ? { ...draft, needs } : draft;
     setExitPrompt(null);
     savePerson(personToSave);
+  };
+
+  const finishBrowserNavigation = (entry: AppHistoryEntry, personOverride?: Person) => {
+    pendingBrowserTargetRef.current = null;
+    setExitPrompt(null);
+    setNeedsExitPrompt(false);
+    restoreHistoryEntry(entry, personOverride);
+  };
+
+  const confirmExitSave = () => {
+    const target = pendingBrowserTargetRef.current;
+    if (!target) {
+      confirmPersonSaveAndExit();
+      return;
+    }
+    const needs = screen === "needs" ? needsForCommit(true) : null;
+    if (screen === "needs" && !needs) return;
+    const personToSave = screen === "needs" && draft && needs ? { ...draft, needs } : draft;
+    if (!savePerson(personToSave, false)) return;
+    finishBrowserNavigation(target);
+  };
+
+  const confirmExitDiscard = () => {
+    const target = pendingBrowserTargetRef.current;
+    if (!target) {
+      discardPersonDraft();
+      return;
+    }
+    discardPersonDraft(false);
+    finishBrowserNavigation(target);
+  };
+
+  const confirmNeedsSave = () => {
+    const target = pendingBrowserTargetRef.current;
+    if (!target) {
+      saveSelectedNeeds();
+      return;
+    }
+    const updated = saveSelectedNeeds(true, false);
+    if (updated) finishBrowserNavigation(target, updated);
+  };
+
+  const confirmNeedsDiscard = () => {
+    const target = pendingBrowserTargetRef.current;
+    if (!target) {
+      discardSelectedNeeds();
+      return;
+    }
+    const baseline = draft ? copyPerson(draft) : undefined;
+    discardSelectedNeeds(false);
+    finishBrowserNavigation(target, baseline);
+  };
+
+  const keepBrowserEditing = () => {
+    if (!pendingBrowserTargetRef.current) {
+      setExitPrompt(null);
+      setNeedsExitPrompt(false);
+      return;
+    }
+    pendingBrowserTargetRef.current = null;
+    setExitPrompt(null);
+    setNeedsExitPrompt(false);
+    skipNextPopRef.current = true;
+    window.history.forward();
   };
 
   const confirmRemoval = () => {
@@ -575,7 +907,7 @@ export default function Home() {
     setAppliedCategories([]);
     setPendingCategories([]);
     setFilterExpanded(false);
-    setScreen("results");
+    navigateToScreen("results");
     const endpoint = process.env.NEXT_PUBLIC_SEARCH_FUNCTION_URL;
     if (!endpoint) return;
 
@@ -595,13 +927,13 @@ export default function Home() {
   const openSampleRestaurant = () => {
     setSelectedRestaurant(sampleRestaurant);
     setSelectedRestaurantIsSample(true);
-    setScreen("restaurant");
+    navigateToScreen("restaurant");
   };
 
   const openLiveRestaurant = (restaurant: RestaurantResult) => {
     setSelectedRestaurant(restaurant);
     setSelectedRestaurantIsSample(false);
-    setScreen("restaurant");
+    navigateToScreen("restaurant");
   };
 
   const changeSeverity = (value: Severity) => {
@@ -611,7 +943,7 @@ export default function Home() {
       needs: draft.needs.map((need) => need.id === activeNeedId ? { ...need, severity: value } : need),
     });
     setActiveNeedId(null);
-    setScreen("person");
+    navigateToScreen("person", draft.id);
   };
 
   const partialGroups = people.length >= 3
@@ -663,24 +995,41 @@ export default function Home() {
 
   const applyCategories = () => {
     setAppliedCategories([...pendingCategories]);
-    setFilterExpanded(false);
+    closeOverlayWithHistory("filter");
   };
 
   const clearCategories = () => {
     setAppliedCategories([]);
     setPendingCategories([]);
-    setFilterExpanded(false);
+    closeOverlayWithHistory("filter");
   };
+
+  const toggleFilterExpanded = () => {
+    if (filterExpanded) {
+      closeOverlayWithHistory("filter");
+      return;
+    }
+    setPendingCategories([...appliedCategories]);
+    activeOverlayRef.current = "filter";
+    setFilterExpanded(true);
+    pushOverlayHistoryEntry("filter");
+  };
+
+  const openRestrictionDetails = () => {
+    if (restrictionDetailsOpen) return;
+    activeOverlayRef.current = "restriction-details";
+    setRestrictionDetailsOpen(true);
+    pushOverlayHistoryEntry("restriction-details");
+  };
+
+  const closeRestrictionDetails = () => closeOverlayWithHistory("restriction-details");
 
   const filterControls = availableCategories.length > 0 ? <CategoryFilter
     categories={availableCategories}
     expanded={filterExpanded}
     selected={pendingCategories}
     appliedCount={appliedCategories.length}
-    onToggleExpanded={() => {
-      setPendingCategories([...appliedCategories]);
-      setFilterExpanded((current) => !current);
-    }}
+    onToggleExpanded={toggleFilterExpanded}
     onToggleCategory={togglePendingCategory}
     onApply={applyCategories}
     onClear={clearCategories}
@@ -693,7 +1042,7 @@ export default function Home() {
         <span>Food with Friends</span>
       </button>
       {["results", "restaurant", "meal"].includes(screen) && (
-        <button className="header-action" type="button" onClick={() => setScreen("group")}>Edit group</button>
+        <button className="header-action" type="button" onClick={() => navigateToScreen("group")}>Edit group</button>
       )}
     </header>
   );
@@ -703,7 +1052,7 @@ export default function Home() {
     content = <section className="welcome"><div className="welcome-art" aria-hidden="true"><Image src={logoSrc} alt="" width={124} height={120} priority /></div>
       <h1>Welcome</h1>
       <p className="lead">Welcome to Food with Friends! Enter names and dietary needs for everyone in your group, and we'll find meals at Utah Valley restaurants for each of you.</p>
-      <button className="button button-primary button-full" onClick={() => setScreen("group")}>Get started</button>
+      <button className="button button-primary button-full" onClick={() => navigateToScreen("group")}>Get started</button>
     </section>;
   } else if (screen === "person" && draft) {
     content = <>
@@ -719,7 +1068,7 @@ export default function Home() {
           const severity = severityInfo(need.severity);
           return <div className="need-row" key={need.id}>
             <span className="need-name">{need.label}</span>
-            <button className="severity-button" onClick={() => { setActiveNeedId(need.id); setScreen("severity"); }}
+            <button className="severity-button" onClick={() => { setActiveNeedId(need.id); navigateToScreen("severity", draft.id, need.id); }}
               aria-label={`Change restriction level for ${need.label}. Current level: ${severity.shortLabel}. ${severity.title}`}>
               <SeverityMarker value={need.severity} /><span className="severity-short-label">{severity.shortLabel}</span>
             </button>
@@ -736,7 +1085,10 @@ export default function Home() {
     content = <>
       <div className="needs-topbar">
         <button className="back-link" onClick={handleNeedsBack}><span aria-hidden="true">←</span> Back</button>
-        <button className="button button-primary needs-done" onClick={() => saveSelectedNeeds()}>Done</button>
+        <div className="needs-actions">
+          <button ref={restrictionDetailsButtonRef} className="button button-secondary restriction-details-trigger" type="button" onClick={openRestrictionDetails}>Restriction level details</button>
+          <button className="button button-primary needs-done" onClick={() => saveSelectedNeeds()}>Done</button>
+        </div>
       </div>
       <h1>Dietary needs</h1>
       <p className="small">Select needs and choose a level for each one.</p>
@@ -783,7 +1135,7 @@ export default function Home() {
     </>;
   } else if (screen === "severity" && draft && activeNeed) {
     content = <>
-      <button className="back-link" onClick={() => { setActiveNeedId(null); setScreen("person"); }}><span aria-hidden="true">←</span> Back</button>
+      <button className="back-link" onClick={() => { setActiveNeedId(null); navigateToScreen("person", draft.id); }}><span aria-hidden="true">←</span> Back</button>
       <h1>{activeNeed.label} restriction level</h1>
       <div className="severity-options">
         {SEVERITIES.map((item) => <button className="severity-option" key={item.value} aria-pressed={activeNeed.severity === item.value} onClick={() => changeSeverity(item.value)}>
@@ -812,7 +1164,7 @@ export default function Home() {
     </>;
   } else if (screen === "results") {
     if (searching) {
-      content = <><p className="eyebrow">Searching</p><h1>Finding restaurant ideas</h1><div className="loading-indicator" role="status" aria-label="Searching"><span /></div></>;
+      content = <><p className="eyebrow">Searching</p><h1>Finding restaurant ideas</h1><div className="loading-indicator" role="status" aria-label="Searching"><span /></div><p className="searching-note">Wait just a moment while our AI uses available menu information to suggest meal ideas for your group.</p></>;
     } else if (searchError) {
       content = <>
         <h1>Search unavailable</h1><p className="lead" role="alert">There was an error. Please try again later.</p>
@@ -822,7 +1174,7 @@ export default function Home() {
       content = <>
         {liveResponse.outcome === "none" ? <>
           <h1>No matches</h1><p className="lead">Edit your group and try again.</p>
-          <button className="button button-primary" onClick={() => setScreen("group")}>Edit group</button>
+          <button className="button button-primary" onClick={() => navigateToScreen("group")}>Edit group</button>
         </> : liveResponse.outcome === "partial" ? <>
           <div className="results-heading"><h1>Options that do not cover everyone in the group</h1>{filterControls}</div>
           <p className="lead">These restaurants have menu suggestions for some group members, but not everyone.</p>
@@ -853,7 +1205,7 @@ export default function Home() {
       <div className="prototype-note"><strong>Preview only.</strong> These sample cards are not matched to your group's needs and are not recommendations.</div>
       {resultMode === "none" ? <>
         <h1>No matches</h1><p className="lead">Edit your group and try again.</p>
-        <button className="button button-primary" onClick={() => setScreen("group")}>Edit group</button>
+        <button className="button button-primary" onClick={() => navigateToScreen("group")}>Edit group</button>
       </> : resultMode === "partial" ? <>
         <div className="results-heading"><h1>No matches for everyone</h1>{filterControls}</div>
         {filterResultsEmpty ? <FilterEmptyState onClear={clearCategories} /> : filteredDemoPartialGroups.map((group, groupIndex) => <section className="partial-section" key={groupIndex}>
@@ -875,15 +1227,15 @@ export default function Home() {
   } else if (screen === "restaurant" && selectedRestaurant) {
     const isSampleRestaurant = selectedRestaurantIsSample;
     content = <>
-      <button className="back-link" onClick={() => setScreen("results")}><span aria-hidden="true">←</span> Back to results</button>
+      <button className="back-link" onClick={() => navigateToScreen("results")}><span aria-hidden="true">←</span> Back to results</button>
       {isSampleRestaurant && <div className="prototype-note"><strong>Sample menu only.</strong> No suitability has been determined for anyone in your group.</div>}
       <h1>{selectedRestaurant.name}</h1>
-      <p className="restaurant-meta">{formatRestaurantCities(selectedRestaurant.cities)} · {selectedRestaurant.price ?? "Price not available"}</p>
+      <p className="restaurant-meta">{formatRestaurantCities(selectedRestaurant.cities)}{selectedRestaurant.price ? ` · ${selectedRestaurant.price}` : ""}</p>
       {selectedRestaurant.cuisineTypes.length > 0 && <p className="restaurant-meta">Cuisine: {formatCuisineTypes(selectedRestaurant.cuisineTypes)}</p>}
       {isSampleRestaurant ? <section className="meal-section">
         <h2>Sample menu items</h2>
         <div className="meal-row" aria-label="Sample menu items">
-          {sampleMenuItems.map((item) => <button className="meal-card" key={item.id} onClick={() => { setSelectedMeal(item); setScreen("meal"); }}>
+          {sampleMenuItems.map((item) => <button className="meal-card" key={item.id} onClick={() => { setSelectedMeal(item); navigateToScreen("meal"); }}>
             <span className="meal-card-name">{item.name}</span><span className="meal-role">{item.servingRole.replace("_", " ")}</span>
           </button>)}
         </div>
@@ -892,7 +1244,7 @@ export default function Home() {
         return <section className="meal-section" key={entry.personId}>
           <h2>Suggestions for {person?.name ?? "group member"}</h2>
           {entry.meals.length ? <div className="meal-row" aria-label={`Meal ideas for ${person?.name ?? "group member"}`}>
-            {entry.meals.map((meal) => <button className="meal-card" key={meal.id} onClick={() => { setSelectedMeal(meal); setScreen("meal"); }}>
+            {entry.meals.map((meal) => <button className="meal-card" key={meal.id} onClick={() => { setSelectedMeal(meal); navigateToScreen("meal"); }}>
               <span className="meal-card-name">{meal.name}</span>
               <span className={`meal-status status-${meal.matchStatus}`}>{meal.matchStatus === "as_listed" ? "As listed" : meal.matchStatus === "modification" ? "Modification" : "Uncertain"}</span>
               {meal.warnings.some(isUnknownAllergenWarning) && <span className="meal-card-warning">Allergen status not confirmed</span>}
@@ -937,7 +1289,7 @@ export default function Home() {
     const personName = personEntry ? personByRequestId[personEntry.personId]?.name : undefined;
     const ingredientDisclosure: IngredientDisclosure = meal.ingredientDisclosure as IngredientDisclosure;
     content = <>
-      <button className="back-link" onClick={() => setScreen("restaurant")}><span aria-hidden="true">←</span> Back to {selectedRestaurant.name}</button>
+      <button className="back-link" onClick={() => navigateToScreen("restaurant")}><span aria-hidden="true">←</span> Back to {selectedRestaurant.name}</button>
       {isSampleMeal && <div className="prototype-note"><strong>Sample item only.</strong> It has not been assessed against your group's needs.</div>}
       <h1>{meal.name}</h1>
       {prominentWarnings.length > 0 && <section className="detail-section allergy-warning-priority" aria-label="Important allergy information">
@@ -965,19 +1317,20 @@ export default function Home() {
           : <p className="muted">No ingredient details listed.</p>}
         <p className="ingredient-note">{ingredientDisclosureText(ingredientDisclosure)}</p>
       </section>
-      <section className="detail-section"><h2>Price</h2><p>{meal.price ?? "Not listed"}</p></section>
+      {meal.price && <section className="detail-section"><h2>Price</h2><p>{meal.price}</p></section>}
       <section className="detail-section"><h2>Sources</h2><SourceLinks sources={mealSources} citations={isSampleMeal ? [] : meal.citations} /></section>
       {otherWarnings.length > 0 && <section className="detail-section"><h2>Warnings</h2><ul className="warning-list">
         {otherWarnings.map((warning) => <li key={warning}>{warning}</li>)}
       </ul></section>}
     </>;
   } else {
-    content = <section><h1>Welcome</h1><button className="button button-primary" onClick={() => setScreen("welcome")}>Continue</button></section>;
+    content = <section><h1>Welcome</h1><button className="button button-primary" onClick={() => navigateToScreen("welcome")}>Continue</button></section>;
   }
 
   return <div className="app"><div className="device">{header}<main><div className={`content screen-${screen}`}>{content}</div>
     {screen !== "needs" && <p className="privacy-note">Your group’s names stay in this browser tab. When you search, dietary needs are sent to the search service. Other app users can’t see your group’s information. The browser clears its local copy when you close the tab.</p>}
   </main></div>
+    {restrictionDetailsOpen && <RestrictionDetailsDialog onClose={closeRestrictionDetails} />}
     {removePrompt && <Dialog title={removePrompt.kind === "need"
       ? `Remove ${draft?.needs.find((need) => need.id === removePrompt.id)?.label ?? "this need"}?`
       : `Are you sure you want to remove “${people.find((person) => person.id === removePrompt.id)?.name ?? "this person"}”?`}>
@@ -985,16 +1338,16 @@ export default function Home() {
     </Dialog>}
     {exitPrompt && <Dialog title={`Save ${draft?.name.trim() ? `${draft.name.trim()}'s` : "this person's"} changes before returning to My group?`}>
       <div className="dialog-actions">
-        <button className="button button-primary" onClick={confirmPersonSaveAndExit}>Save and return</button>
-        <button className="button button-danger" onClick={discardPersonDraft}>Discard changes</button>
-        <button className="button button-secondary" onClick={() => setExitPrompt(null)}>Keep editing</button>
+        <button className="button button-primary" onClick={confirmExitSave}>Save and return</button>
+        <button className="button button-danger" onClick={confirmExitDiscard}>Discard changes</button>
+        <button className="button button-secondary" onClick={keepBrowserEditing}>Keep editing</button>
       </div>
     </Dialog>}
     {needsExitPrompt && <Dialog title="Save your dietary-need changes before returning?">
       <div className="dialog-actions">
-        <button className="button button-primary" onClick={() => saveSelectedNeeds()}>Save and return</button>
-        <button className="button button-danger" onClick={discardSelectedNeeds}>Discard changes</button>
-        <button className="button button-secondary" onClick={() => setNeedsExitPrompt(false)}>Keep editing</button>
+        <button className="button button-primary" onClick={confirmNeedsSave}>Save and return</button>
+        <button className="button button-danger" onClick={confirmNeedsDiscard}>Discard changes</button>
+        <button className="button button-secondary" onClick={keepBrowserEditing}>Keep editing</button>
       </div>
     </Dialog>}
   </div>;
@@ -1063,7 +1416,7 @@ function RestaurantCard({
 }) {
   const previews = restaurantPreview(restaurant, personNames, onlyPeopleIds);
   return <button className="restaurant-card" onClick={onClick}>
-    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)} · {restaurant.price ?? "Price unavailable"}</span>{coverageLabel && <span className="restaurant-meta">{coverageLabel}</span>}{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
+    <span className="restaurant-card-content"><span className="restaurant-title">{restaurant.name}</span><span className="restaurant-meta">{formatRestaurantCities(restaurant.cities)}{restaurant.price ? ` · ${restaurant.price}` : ""}</span>{coverageLabel && <span className="restaurant-meta">{coverageLabel}</span>}{restaurant.cuisineTypes.length > 0 && <span className="restaurant-meta">{formatCuisineTypes(restaurant.cuisineTypes)}</span>}
       {previews.length > 0 && <span className="restaurant-previews" aria-label="Suggested menu previews">
         {previews.map(({ meal, personName }) => <span className="restaurant-preview" key={`${personName}-${meal.id}`}><span className="preview-meal-name">{meal.name}</span><span className="preview-person">For {personName}</span></span>)}
       </span>}
