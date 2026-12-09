@@ -877,7 +877,10 @@ async function askOpenAI(
 
 function buildSearchResponse(selection: AiSearchSelection, request: SearchRequest, catalog: ReadyCatalog): Record<string, unknown> {
   const requestedIds = new Set(request.people.map((person) => person.id));
-  const groupsByCoverage = new Map<string, { personIds: string[]; restaurants: Record<string, unknown>[] }>();
+  const validatedRestaurantsByChain = new Map<string, {
+    result: Record<string, unknown>;
+    people: Map<string, { personId: string; meals: Record<string, unknown>[] }>;
+  }>();
   let rejectedAiSelection = false;
   const boundedGroups = selection.groups.slice(0, 24);
   if (selection.groups.length > boundedGroups.length) rejectedAiSelection = true;
@@ -911,7 +914,7 @@ function buildSearchResponse(selection: AiSearchSelection, request: SearchReques
         continue;
       }
 
-      const resultPeople: Record<string, unknown>[] = [];
+      const resultPeople: Array<{ personId: string; meals: Record<string, unknown>[] }> = [];
       const seenPeople = new Set<string>();
       const peopleById = new Map<string, { personId: string; meals: unknown[] }>();
       for (const rawPerson of rawRestaurant.people) {
@@ -1005,16 +1008,44 @@ function buildSearchResponse(selection: AiSearchSelection, request: SearchReques
         allergyNotes: restaurantAllergyNotesFor(chain.id, catalog),
         people: resultPeople,
       };
-      const coverageKey = [...coveredPersonIds].sort().join("|");
-      let coverageGroup = groupsByCoverage.get(coverageKey);
-      if (!coverageGroup) {
-        coverageGroup = { personIds: coveredPersonIds, restaurants: [] };
-        groupsByCoverage.set(coverageKey, coverageGroup);
+      const existing = validatedRestaurantsByChain.get(chain.id);
+      if (!existing) {
+        validatedRestaurantsByChain.set(chain.id, {
+          result: restaurantResult,
+          people: new Map(resultPeople.map((person) => [person.personId, person])),
+        });
+        continue;
       }
-      if (!coverageGroup.restaurants.some((restaurant) => restaurant.id === chain.id)) {
-        coverageGroup.restaurants.push(restaurantResult);
+
+      for (const person of resultPeople) {
+        const existingPerson = existing.people.get(person.personId);
+        if (!existingPerson) {
+          existing.people.set(person.personId, person);
+          continue;
+        }
+        const uniqueMeals = new Map([...existingPerson.meals, ...person.meals].map((meal) => [String(meal.id), meal] as const));
+        const roleRank = (role: unknown) => role === "full_meal" ? 0 : role === "side" ? 1 : 2;
+        existingPerson.meals = [...uniqueMeals.values()]
+          .sort((left, right) => roleRank(left.servingRole) - roleRank(right.servingRole))
+          .slice(0, MAX_MEALS_PER_PERSON_PER_RESTAURANT);
       }
+      existing.result.people = [...existing.people.values()];
+      const oldWarnings = Array.isArray(existing.result.warnings) ? existing.result.warnings.filter((warning): warning is string => typeof warning === "string") : [];
+      existing.result.warnings = [...new Set([...oldWarnings, ...restaurantWarnings])];
     }
+  }
+
+  const groupsByCoverage = new Map<string, { personIds: string[]; restaurants: Record<string, unknown>[] }>();
+  for (const { result, people } of validatedRestaurantsByChain.values()) {
+    const coveredPersonIds = [...requestedIds].filter((id) => people.has(id));
+    if (!coveredPersonIds.length) continue;
+    const coverageKey = [...coveredPersonIds].sort().join("|");
+    let coverageGroup = groupsByCoverage.get(coverageKey);
+    if (!coverageGroup) {
+      coverageGroup = { personIds: coveredPersonIds, restaurants: [] };
+      groupsByCoverage.set(coverageKey, coverageGroup);
+    }
+    coverageGroup.restaurants.push(result);
   }
 
   const groups = [...groupsByCoverage.values()];
