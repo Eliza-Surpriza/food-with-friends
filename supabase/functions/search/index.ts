@@ -36,6 +36,7 @@ const MAX_PEOPLE = 12;
 const MAX_RESTRICTIONS_PER_PERSON = 16;
 const MAX_CUSTOM_LABEL_LENGTH = 100;
 const MAX_CATALOG_ITEMS = 1_200;
+const MAX_CATALOG_RESTAURANTS = 500;
 const MAX_MEALS_PER_PERSON_PER_RESTAURANT = 4;
 // Keep the complete chain catalog in the model's context while avoiding
 // repeated restaurant metadata and generic unknown facts for every item.
@@ -632,7 +633,7 @@ function instructions(): string {
 
 The catalog has a restaurants array with restaurant IDs, names, cuisine types, and cities, plus an items array whose chainId identifies its restaurant. Each item and customizable component lists factIds that resolve to exact fact records. An item with no allergen fact, or with an unknown allergen fact, has unknown allergen status; never infer absence. Restaurant-level preparation notes are separate from item facts: consider them as restaurant-environment context for the group's restrictions, but do not treat them as ingredients or facts about every dish. Use source-backed information even when it has not been independently checked. Do not label an item uncertain solely because information has not been independently checked or because an allergen fact is missing. You do not need to return fact IDs, citations, or source URLs: the backend attaches the catalog facts, evidence, and citations for the selected item, selected components, and restaurant. Do not create or paraphrase citations.
 
-For dietary labels, vegetarian means no meat, fish, or seafood; eggs and dairy are allowed. Vegan means no ingredients made from animals, including meat, fish, seafood, eggs, dairy, honey, gelatin, and animal fats. Apply these definitions from the exact menu item name, description, and linked source evidence. For vegetarian and vegan requests, do not omit an item merely because the source does not mention eggs or dairy for a vegetarian, or does not mention animal ingredients for a vegan; use the available item-specific evidence and do not invent ingredients.
+For dietary labels, vegetarian means no meat, fish, or seafood; eggs and dairy are allowed. Vegan means no ingredients made from animals, including meat, fish, seafood, eggs, dairy, honey, gelatin, and animal fats. Apply these definitions from the exact menu item name, description, and linked source evidence. Bakery items such as breads, pastries, cookies, cakes, and muffins are not non-vegetarian merely because they contain or may contain eggs, milk, butter, or cheese; those are allowed for vegetarian requests. Do not infer meat, fish, or seafood in a bakery item from its category or from missing ingredient information. Omit one only when the catalog explicitly identifies a meat, fish, or seafood ingredient (or another ingredient excluded by the requested diet). For vegetarian and vegan requests, do not omit an item merely because the source does not mention eggs or dairy for a vegetarian, or does not mention animal ingredients for a vegan; use the available item-specific evidence and do not invent ingredients.
 
 For Costa Vida, use the exact term gluten-friendly for options labeled that way. Never relabel them gluten-free. If you describe Costa Vida's statement, preserve the phrase entr\u00e9e customization and the warning about potential flour in the air. Do not surround gluten-friendly with quotation marks unless quoting exact source evidence.
 
@@ -640,7 +641,7 @@ Do not add generic item-level warnings that allergen status is unknown or that i
 
 Compare allergen labels case-insensitively and treat singular/plural variants as equivalent (for example, Eggs is an egg fact). Unknown allergen status is not a reason to return no options. For each person, recommend relevant catalog items unless the selected item or selected/required component has a published fact that explicitly says it contains an allergen that person avoids. Apply this conflict rule regardless of whether the fact has been independently checked. A missing or unmarked allergen fact means unknown, not safe and not a confirmed conflict; include the candidate without generic item-level uncertainty wording. A not_listed fact is not a contains conflict and may support an option only when based on a complete ingredient list for the exact configuration. If one option is explicitly marked as containing an allergen, choose a different supported item or component when available. Do not describe an unknown-status item as safe or allergen-free.
 
-  Return groups of people who can each order their own food at a shared restaurant; the entire group does not need to share one dish. Apply each person's restrictions only to that person's meals. Prefer the largest restaurant coverage, and do not omit someone solely because the allergen status of otherwise relevant items is unknown. For each person at each restaurant, return up to four distinct relevant catalog menu items that do not have an explicit contains conflict with that person's restrictions. Target three options when available. Include unknown-status items without generic uncertainty wording. A customizable menu item may appear once with the best-supported component choices for that person. Return full meals first, then sides, then offerings whose role is unknown; sides must follow all suitable full meals. Use matchStatus uncertain only when the suggestion requires a supported ingredient removal or substitution, and state that exact change clearly in recommendationReason and modification. Use each requested opaque person ID exactly. Do not invent IDs. Do not repeat a person, restaurant, or menu item. Rank restaurants and items in preference order. Omit a person only when every relevant available item has an explicit contains conflict or no relevant catalog item exists. Never treat an unmarked allergen field as absence.
+Return groups of people who can each order their own food at a shared restaurant; the entire group does not need to share one dish. Apply each person's restrictions only to that person's meals. Return every restaurant in the supplied catalog that has at least one relevant menu item for at least one person; do not choose only a top-ranked subset or omit eligible restaurants because of ranking. Prefer the largest restaurant coverage, and do not omit someone solely because the allergen status of otherwise relevant items is unknown. For each person at each restaurant, return up to four distinct relevant catalog menu items that do not have an explicit contains conflict with that person's restrictions. Target three options when available. Include unknown-status items without generic uncertainty wording. A customizable menu item may appear once with the best-supported component choices for that person. Return full meals first, then sides, then offerings whose role is unknown; sides must follow all suitable full meals. Use matchStatus uncertain only when the suggestion requires a supported ingredient removal or substitution, and state that exact change clearly in recommendationReason and modification. Use each requested opaque person ID exactly. Do not invent IDs. Do not repeat a person, restaurant, or menu item. Rank items in preference order. Omit a person only when every relevant available item has an explicit contains conflict or no relevant catalog item exists. Never treat an unmarked allergen field as absence.
 
 Return partial-coverage restaurant options even when one or more restaurants have options for everyone. Group each restaurant under the exact set of people who have at least one validated menu suggestion there. Do not hide restaurants that serve only some group members; the application displays them in a separate section that states they do not cover everyone.
 
@@ -700,7 +701,7 @@ function addUnrestrictedCatalogOptions(
         if (person.meals.some((meal) => meal.menuItemId === item.record.id)) continue;
         person.meals.push({
           menuItemId: item.record.id,
-          matchStatus: "as_listed",
+          matchStatus: "as_listed" as const,
           recommendationReason: "No dietary restrictions were provided, so this is shown as a menu option rather than an allergy match. Review the cited information and confirm details with the restaurant.",
           modification: null,
           ingredients: [],
@@ -740,6 +741,76 @@ function addUnrestrictedCatalogOptions(
   return { groups };
 }
 
+function addCatalogOptionsForRestrictedPeople(
+  selection: AiSearchSelection,
+  request: SearchRequest,
+  catalog: ReadyCatalog,
+): AiSearchSelection {
+  const restrictedPeople = request.people.filter((person) => person.restrictions.length > 0);
+  if (!restrictedPeople.length) return selection;
+
+  const groups = selection.groups.map((group) => ({
+    personIds: [...group.personIds],
+    restaurants: group.restaurants.map((restaurant) => ({
+      chainId: restaurant.chainId,
+      people: restaurant.people.map((person) => ({ personId: person.personId, meals: [...person.meals] })),
+    })),
+  }));
+  const itemsByChain = new Map<string, ReadyItem[]>();
+  for (const item of catalog.items) {
+    const items = itemsByChain.get(item.chain.id);
+    if (items) items.push(item);
+    else itemsByChain.set(item.chain.id, [item]);
+  }
+
+  let addedOptions = 0;
+  for (const [chainId, items] of itemsByChain) {
+    const eligiblePeople: AiPersonSelection[] = [];
+    for (const person of restrictedPeople) {
+      const eligibleItems = items.filter((item) => itemCouldMatchAnyPerson(item, [person]));
+      eligibleItems.sort((left, right) => {
+        const roleRank = (role: ServingRole) => role === "full_meal" ? 0 : role === "side" ? 1 : 2;
+        return roleRank(left.record.serving_role || "unknown") - roleRank(right.record.serving_role || "unknown");
+      });
+      const meals: AiMealSelection[] = eligibleItems.slice(0, MAX_MEALS_PER_PERSON_PER_RESTAURANT).map((item) => {
+        const selectedComponents: Array<{ componentId: string }> = [];
+        const choiceGroups = new Map<string, typeof item.components>();
+        for (const component of item.components) {
+          if (component.selectionMode === "included" || component.selectionMode === "required") {
+            selectedComponents.push({ componentId: component.record.id });
+          } else if (component.selectionMode === "choice") {
+            const choices = choiceGroups.get(component.group);
+            if (choices) choices.push(component);
+            else choiceGroups.set(component.group, [component]);
+          }
+        }
+        for (const choices of choiceGroups.values()) {
+          const choice = choices.find((candidate) => !hasExplicitConflict(candidate.facts, person)
+            && !person.restrictions.some((restriction) => menuTextMatchesRestriction(candidate.record.name, restriction)));
+          if (choice) selectedComponents.push({ componentId: choice.record.id });
+        }
+        return {
+          menuItemId: item.record.id,
+          matchStatus: "as_listed" as const,
+          recommendationReason: `${item.record.name} is listed in the available menu information. Review the linked details and confirm ingredients and preparation with the restaurant for ${person.restrictions.map((restriction) => restriction.label).join(", ")}.`,
+          modification: null,
+          ingredients: [],
+          selectedComponents,
+        };
+      });
+      if (meals.length) eligiblePeople.push({ personId: person.id, meals });
+    }
+    if (!eligiblePeople.length) continue;
+    groups.push({
+      personIds: eligiblePeople.map((person) => person.personId),
+      restaurants: [{ chainId, people: eligiblePeople }],
+    });
+    addedOptions += eligiblePeople.reduce((count, person) => count + person.meals.length, 0);
+  }
+  console.info(`[Search] Added ${addedOptions} catalog-backed options for restricted people across eligible restaurants.`);
+  return { groups };
+}
+
 function hasExplicitConflict(facts: ReadyFact[], person: SearchPerson): boolean {
   return person.restrictions.some((restriction) =>
     restriction.severity >= 2
@@ -747,11 +818,23 @@ function hasExplicitConflict(facts: ReadyFact[], person: SearchPerson): boolean 
   );
 }
 
+function menuTextMatchesRestriction(value: string | null | undefined, restriction: SearchRestriction): boolean {
+  if (!value || (restriction.type !== "vegetarian" && restriction.type !== "vegan")) return false;
+  const text = normalizeAllergenSearchText(value);
+  return restrictionTerms(restriction).some((term) => {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, "u").test(text);
+  });
+}
+
 function itemCouldMatchAnyPerson(item: ReadyItem, people: SearchPerson[]): boolean {
   const itemFacts = item.facts.filter((fact) => fact.component_id === null);
   const fixedComponentFacts = item.components
     .filter((component) => component.selectionMode === "included" || component.selectionMode === "required")
     .flatMap((component) => component.facts);
+  const fixedComponentNames = item.components
+    .filter((component) => component.selectionMode === "included" || component.selectionMode === "required")
+    .map((component) => component.record.name);
   const choiceGroups = new Map<string, typeof item.components>();
   for (const component of item.components) {
     if (component.selectionMode !== "choice") continue;
@@ -762,8 +845,14 @@ function itemCouldMatchAnyPerson(item: ReadyItem, people: SearchPerson[]): boole
 
   return people.some((person) => {
     if (hasExplicitConflict([...itemFacts, ...fixedComponentFacts], person)) return false;
+    if (person.restrictions.some((restriction) =>
+      menuTextMatchesRestriction(item.record.name, restriction)
+      || menuTextMatchesRestriction(item.record.description, restriction)
+      || fixedComponentNames.some((name) => menuTextMatchesRestriction(name, restriction))
+    )) return false;
     return [...choiceGroups.values()].every((choices) =>
-      choices.some((choice) => !hasExplicitConflict(choice.facts, person))
+      choices.some((choice) => !hasExplicitConflict(choice.facts, person)
+        && !person.restrictions.some((restriction) => menuTextMatchesRestriction(choice.record.name, restriction)))
     );
   });
 }
@@ -882,7 +971,7 @@ function buildSearchResponse(selection: AiSearchSelection, request: SearchReques
     people: Map<string, { personId: string; meals: Record<string, unknown>[] }>;
   }>();
   let rejectedAiSelection = false;
-  const boundedGroups = selection.groups.slice(0, 24);
+  const boundedGroups = selection.groups.slice(0, MAX_CATALOG_RESTAURANTS + 24);
   if (selection.groups.length > boundedGroups.length) rejectedAiSelection = true;
 
   for (const rawGroup of boundedGroups) {
@@ -894,7 +983,7 @@ function buildSearchResponse(selection: AiSearchSelection, request: SearchReques
     if (personIds.length !== rawGroup.personIds.length || personIds.length === 0) rejectedAiSelection = true;
     if (!personIds.length) continue;
     const restaurantsByChain = new Map<string, { chainId: string; people: unknown[] }>();
-    for (const rawRestaurant of rawGroup.restaurants.slice(0, 50)) {
+    for (const rawRestaurant of rawGroup.restaurants.slice(0, MAX_CATALOG_RESTAURANTS)) {
       if (!isObject(rawRestaurant) || typeof rawRestaurant.chainId !== "string" || !Array.isArray(rawRestaurant.people)) {
         rejectedAiSelection = true;
         continue;
@@ -906,7 +995,7 @@ function buildSearchResponse(selection: AiSearchSelection, request: SearchReques
       }
       else restaurantsByChain.set(rawRestaurant.chainId, { chainId: rawRestaurant.chainId, people: [...rawRestaurant.people] });
     }
-    if (rawGroup.restaurants.length > 50) rejectedAiSelection = true;
+    if (rawGroup.restaurants.length > MAX_CATALOG_RESTAURANTS) rejectedAiSelection = true;
     for (const rawRestaurant of restaurantsByChain.values()) {
       const chain = catalog.chains.get(rawRestaurant.chainId);
       if (!chain) {
@@ -1145,6 +1234,12 @@ function buildMeal(rawMeal: unknown, person: SearchPerson, chainId: string, cata
     const matchingFacts = relevantFacts.filter((fact) => factMatchesRestriction(fact, restriction));
     return matchingFacts.length ? [{ restriction, facts: matchingFacts }] : [];
   });
+  const menuTextConflict = person.restrictions.some((restriction) => restriction.severity >= 2 && (
+    menuTextMatchesRestriction(readyItem.record.name, restriction)
+    || menuTextMatchesRestriction(readyItem.record.description, restriction)
+    || chosenComponents.some(({ record }) => menuTextMatchesRestriction(record.name, restriction))
+  ));
+  if (menuTextConflict) throw new Error("known_dietary_conflict");
   let matchStatus = rawMeal.matchStatus as MatchStatus;
   const proposedModification = typeof rawMeal.modification === "string" ? rawMeal.modification.trim() : null;
   const modificationFacts = [...itemFacts, ...chosenComponentFacts]
@@ -1516,7 +1611,7 @@ function normalizeAllergenSearchText(value: string): string {
 // as an as-listed match.
 function restrictionTerms(restriction: SearchRestriction): string[] {
   const terms: Record<string, string[]> = {
-    vegetarian: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "shrimp", "prawn", "crab", "lobster", "crayfish", "clam", "oyster", "mussel", "scallop", "anchovy", "bacon", "ham", "sausage", "pepperoni", "prosciutto", "salami", "lamb", "mutton", "veal", "venison", "duck", "goose", "bison"],
+    vegetarian: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "shrimp", "prawn", "crab", "lobster", "crayfish", "clam", "oyster", "mussel", "scallop", "anchovy", "bacon", "ham", "sausage", "pepperoni", "prosciutto", "salami", "lamb", "mutton", "veal", "venison", "duck", "goose", "bison", "gelatin", "collagen", "lard", "tallow", "suet", "animal fat", "bone broth", "chicken broth", "beef broth", "pork broth", "fish sauce", "oyster sauce", "shrimp paste"],
     vegan: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "shrimp", "prawn", "crab", "lobster", "crayfish", "clam", "oyster", "mussel", "scallop", "anchovy", "bacon", "ham", "sausage", "pepperoni", "prosciutto", "salami", "lamb", "mutton", "veal", "venison", "duck", "goose", "bison", "egg", "eggs", "milk", "dairy", "cheese", "butter", "cream", "yogurt", "whey", "casein", "ghee", "honey", "gelatin", "collagen", "lard", "tallow", "suet", "animal fat", "bone broth", "chicken broth", "beef broth", "fish sauce", "oyster sauce", "shrimp paste"],
     gluten_free: ["gluten", "wheat", "barley", "rye"],
     dairy_free: ["dairy", "milk", "whey", "casein", "cheese", "butter", "cream", "yogurt"],
@@ -1609,7 +1704,8 @@ export default {
       }
 
       const responseBuildStartedAt = performance.now();
-      const completedSelection = addUnrestrictedCatalogOptions(selection, parsed.value, catalog);
+      const withUnrestrictedOptions = addUnrestrictedCatalogOptions(selection, parsed.value, catalog);
+      const completedSelection = addCatalogOptionsForRestrictedPeople(withUnrestrictedOptions, parsed.value, catalog);
       const searchResponse = buildSearchResponse(completedSelection, parsed.value, catalog);
       const matches = Array.isArray(searchResponse.matches) ? searchResponse.matches : [];
       const partialGroups = Array.isArray(searchResponse.partialGroups) ? searchResponse.partialGroups : [];
@@ -1651,7 +1747,7 @@ export default {
         "openai_invalid_output", "openai_output_truncated", "openai_timeout", "search_failed", "too_many_groups", "too_many_restaurants",
         "invalid_group", "invalid_group_people", "duplicate_group_person",
         "invalid_restaurant", "unknown_chain", "invalid_person_result", "unknown_person",
-        "invalid_meal", "invalid_reason",
+        "invalid_meal", "invalid_reason", "known_dietary_conflict",
         "unknown_menu_item", "invalid_fact_citation", "component_fact_without_component_selection", "invalid_selected_component",
         "duplicate_selected_component", "unlinked_component_selection", "invalid_component_fact_citation", "component_facts_not_cited",
         "choice_group_unselected", "unsupported_modification", "unexpected_modification",
