@@ -18,7 +18,7 @@ export const sampleRestaurant: RestaurantResult = {
   sources,
   warnings: [
     "Sample record only. No specific Utah Valley location or price has been verified.",
-    "This menu has not been reviewed for your group's restrictions. Confirm ingredients and preparation with the restaurant.",
+    "Check the restaurant's current website or call to confirm ingredients, preparation, and cross-contact for the location you plan to visit.",
   ],
   allergyNotes: [],
   people: [],

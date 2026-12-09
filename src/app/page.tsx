@@ -1274,10 +1274,9 @@ export default function Home() {
       : meal.sources;
     const mealWarnings = isSampleMeal
       ? [
-        "Ingredient selections and preparation can vary by location and order.",
-        "Unmarked allergen information is unknown; confirm ingredients and cross-contact with the restaurant.",
-        ...("allergenStatus" in meal && meal.allergenStatus ? [meal.allergenStatus] : []),
-        ...("allergenFacts" in meal ? meal.allergenFacts.map((fact) => `${fact.allergen}: ${fact.status}. ${fact.sourceObservation}`) : []),
+        ...("allergenFacts" in meal ? meal.allergenFacts
+          .filter((fact) => fact.status !== "unknown")
+          .map((fact) => fact.sourceObservation) : []),
       ]
       : meal.warnings;
     const otherWarnings = mealWarnings;
