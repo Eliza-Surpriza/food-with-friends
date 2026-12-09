@@ -233,6 +233,38 @@ on conflict (id) do update set source_id = excluded.source_id,
   excerpt = excluded.excerpt, source_location = excluded.source_location,
   excerpt_unavailable = false, record_status = 'published';
 
+-- Give every imported menu item an item-specific, evidence-backed menu
+-- description fact. The search loader requires this link before it will
+-- consider an item; this records what the source says without claiming the
+-- item is free of any allergen.
+insert into public.menu_facts
+  (id, chain_id, menu_item_id, fact_type, subject, statement, claim_status,
+   ingredient_evidence_type, attribution, review_status, record_status, uncertainty_notes)
+select i.item_id || '-menu-description', i.chain_id, i.item_id,
+  'ingredient', 'Menu description', i.name || ': ' || i.evidence_excerpt, 'stated',
+  'menu_description',
+  case when r.menu_source_type in ('official_menu', 'official_restaurant_page', 'official_nutrition_allergen_information')
+    then 'restaurant' else 'third_party' end,
+  'unreviewed', 'published',
+  'Source excerpt records the menu listing; it is not a complete ingredient list or an allergen-free claim.'
+from local_menu_items i
+join local_restaurants r on r.chain_id = i.chain_id
+on conflict (id) do update set
+  subject = excluded.subject,
+  statement = excluded.statement,
+  claim_status = excluded.claim_status,
+  ingredient_evidence_type = excluded.ingredient_evidence_type,
+  attribution = excluded.attribution,
+  review_status = case when public.menu_facts.review_status = 'reviewed' then 'reviewed' else excluded.review_status end,
+  record_status = 'published',
+  uncertainty_notes = excluded.uncertainty_notes,
+  updated_at = now();
+
+insert into public.menu_fact_evidence (fact_id, evidence_id)
+select i.item_id || '-menu-description', i.item_id || '-menu-evidence'
+from local_menu_items i
+on conflict do nothing;
+
 -- Ingredient-based contains observations follow the user's catalog rule:
 -- infer only when the menu description directly names the allergen or a clear
 -- ingredient source. These are interpretations, not restaurant guarantees.

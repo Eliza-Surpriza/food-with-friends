@@ -632,6 +632,8 @@ function instructions(): string {
 
 The catalog has a restaurants array with restaurant IDs, names, cuisine types, and cities, plus an items array whose chainId identifies its restaurant. Each item and customizable component lists factIds that resolve to exact fact records. An item with no allergen fact, or with an unknown allergen fact, has unknown allergen status; never infer absence. Restaurant-level preparation notes are separate from item facts: consider them as restaurant-environment context for the group's restrictions, but do not treat them as ingredients or facts about every dish. Use source-backed information even when it has not been independently checked. Do not label an item uncertain solely because information has not been independently checked or because an allergen fact is missing. You do not need to return fact IDs, citations, or source URLs: the backend attaches the catalog facts, evidence, and citations for the selected item, selected components, and restaurant. Do not create or paraphrase citations.
 
+For dietary labels, vegetarian means no meat, fish, or seafood; eggs and dairy are allowed. Vegan means no ingredients made from animals, including meat, fish, seafood, eggs, dairy, honey, gelatin, and animal fats. Apply these definitions from the exact menu item name, description, and linked source evidence. For vegetarian and vegan requests, do not omit an item merely because the source does not mention eggs or dairy for a vegetarian, or does not mention animal ingredients for a vegan; use the available item-specific evidence and do not invent ingredients.
+
 For Costa Vida, use the exact term gluten-friendly for options labeled that way. Never relabel them gluten-free. If you describe Costa Vida's statement, preserve the phrase entr\u00e9e customization and the warning about potential flour in the air. Do not surround gluten-friendly with quotation marks unless quoting exact source evidence.
 
 Do not add generic item-level warnings that allergen status is unknown or that information has not been independently checked. When the menu lacks straightforward allergen information, the restaurant detail view provides the instruction to check the current website or call. For not_listed facts, state only that the allergen is not listed in the source's complete ingredient list; do not translate that into "does not contain," "allergen-free," or a safety guarantee. Do not mention drafts, internal mapping, publication review, or maintainer workflow.
@@ -1428,7 +1430,8 @@ function userFacingRestrictionWarning(fact: CatalogFact): string | null {
 
 function factMatchesRestriction(fact: CatalogFact, restriction: SearchRestriction): boolean {
   if (!(["allergen", "ingredient"].includes(fact.fact_type)) || !["contains", "stated", "unknown", "unclear", "conflicting", "not_listed"].includes(fact.claim_status)) return false;
-  if (fact.fact_type === "ingredient" && fact.ingredient_evidence_type === "menu_description") return false;
+  if (fact.fact_type === "ingredient" && fact.ingredient_evidence_type === "menu_description"
+    && restriction.type !== "vegetarian" && restriction.type !== "vegan") return false;
   const text = normalizeAllergenSearchText(`${fact.subject} ${fact.statement}`);
   return restrictionTerms(restriction).some((term) => {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1482,8 +1485,8 @@ function normalizeAllergenSearchText(value: string): string {
 // as an as-listed match.
 function restrictionTerms(restriction: SearchRestriction): string[] {
   const terms: Record<string, string[]> = {
-    vegetarian: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "gelatin", "lard"],
-    vegan: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "egg", "eggs", "milk", "cheese", "butter", "honey", "gelatin", "lard"],
+    vegetarian: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "shrimp", "prawn", "crab", "lobster", "crayfish", "clam", "oyster", "mussel", "scallop", "anchovy", "bacon", "ham", "sausage", "pepperoni", "prosciutto", "salami", "lamb", "mutton", "veal", "venison", "duck", "goose", "bison"],
+    vegan: ["meat", "beef", "pork", "chicken", "turkey", "fish", "seafood", "shrimp", "prawn", "crab", "lobster", "crayfish", "clam", "oyster", "mussel", "scallop", "anchovy", "bacon", "ham", "sausage", "pepperoni", "prosciutto", "salami", "lamb", "mutton", "veal", "venison", "duck", "goose", "bison", "egg", "eggs", "milk", "dairy", "cheese", "butter", "cream", "yogurt", "whey", "casein", "ghee", "honey", "gelatin", "collagen", "lard", "tallow", "suet", "animal fat", "bone broth", "chicken broth", "beef broth", "fish sauce", "oyster sauce", "shrimp paste"],
     gluten_free: ["gluten", "wheat", "barley", "rye"],
     dairy_free: ["dairy", "milk", "whey", "casein", "cheese", "butter", "cream", "yogurt"],
     peanuts: ["peanut", "groundnut"],
