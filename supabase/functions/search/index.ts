@@ -772,7 +772,10 @@ function addCatalogOptionsForRestrictedPeople(
         const roleRank = (role: ServingRole) => role === "full_meal" ? 0 : role === "side" ? 1 : 2;
         return roleRank(left.record.serving_role || "unknown") - roleRank(right.record.serving_role || "unknown");
       });
-      const meals: AiMealSelection[] = eligibleItems.slice(0, MAX_MEALS_PER_PERSON_PER_RESTAURANT).map((item) => {
+      // Include all candidates here. buildSearchResponse validates each one
+      // and keeps up to the limit of successful results, so a few bad catalog
+      // records cannot prevent later valid items from covering this person.
+      const meals: AiMealSelection[] = eligibleItems.map((item) => {
         const selectedComponents: Array<{ componentId: string }> = [];
         const choiceGroups = new Map<string, typeof item.components>();
         for (const component of item.components) {
@@ -823,7 +826,15 @@ function menuTextMatchesRestriction(value: string | null | undefined, restrictio
   const text = normalizeAllergenSearchText(value);
   return restrictionTerms(restriction).some((term) => {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, "u").test(text);
+    const expression = new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, "gu");
+    for (const match of text.matchAll(expression)) {
+      const before = text.slice(0, match.index ?? 0);
+      const after = text.slice((match.index ?? 0) + match[0].length);
+      if (/(?:no|without|free\s+of)\s+(?:any\s+)?$/u.test(before)) continue;
+      if (/^\s*[- ]?\s*(?:free|less)\b/u.test(after)) continue;
+      return true;
+    }
+    return false;
   });
 }
 
